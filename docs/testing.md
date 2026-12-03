@@ -1,8 +1,10 @@
 # Testing
 
-**17 November 2026:** `279 passed` (pytest) and `43/43` browser scenarios, plus the
-end-to-end script against a real VictoriaMetrics. The same three jobs run on every push and pull request
-(`.github/workflows/tests.yml`): `unit` on Python 3.11 and 3.13, `end-to-end` and `browser`.
+**4 December 2026:** `344 passed` (pytest, on Python 3.11, 3.12 and 3.13 with helm; `335 passed, 9 skipped`
+without it), `43/43` browser scenarios, the end-to-end script against a real VictoriaMetrics, and every
+manifest validated with Helm 3.22 and 4.3. The same four jobs run on every push and pull request
+(`.github/workflows/tests.yml`): `unit` on Python 3.11 and 3.13, `end-to-end`, `browser` and `manifests`; the
+`image` workflow builds the container on pull requests that touch it.
 
 ```bash
 .venv/bin/python -m pytest -q                                   # unit: no cluster, database or network
@@ -62,6 +64,26 @@ KUBESAGE_RING="$review_ring_dir/ring" KUBESAGE_RING_MB=4 .venv/bin/python -m pyt
 | `test_llm.py` | The live client with canned provider replies: an empty reply retried with less reasoning, two empty replies or a refusal named in the error, invalid JSON fed back once; malformed provider envelopes (`choices: [null]`, a non-mapping message, non-text content) fail as a classified `LLMError` with the exchanges kept, and content parts are read as text |
 
 Mock mode makes the pipeline deterministic, so tests never call an LLM.
+
+### Chart, kustomize, Argo CD and Flux objects
+
+```bash
+make lint-chart                                    # helm lint + render every charts/kubesage/ci/*.yaml
+HELM=$(command -v helm) .venv/bin/python -m pytest -q tests/test_chart.py   # skipped without helm
+scripts/validate-manifests.sh                      # kubeconform: Kubernetes + Argo CD, Flux, KEDA, Prometheus Operator CRDs
+```
+
+The `manifests` CI job runs all three with Helm 3 and Helm 4. `tests/test_bootstrap_forge.py` also fails when
+`deploy/argocd` or `deploy/flux` drift from what `kubesage bootstrap` prints.
+
+### Live GitOps check (3–4 December 2026)
+
+A k3d cluster (Kubernetes v1.36.4) with KEDA 2.21.1, VictoriaMetrics with simulated history and an in-cluster
+git server; KubeSage installed through Flux 2.10.1 (HelmRelease) and then Argo CD 3.6.4 core (Application and
+ApplicationSet), all from `kubesage bootstrap` output. The results, including the replica hand-over with and
+without the command from REPORT.md, are in [gitops.md](gitops.md#verified-on-a-real-cluster-34-december-2026).
+Two bugs it found are fixed and covered by tests: a `KUBESAGE_PORT` setting that a Service named `kubesage`
+overrode through service links, and kubectl in a pod not using the ServiceAccount.
 
 ## Optional browser regression checks
 

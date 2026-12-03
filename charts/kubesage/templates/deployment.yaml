@@ -34,6 +34,8 @@ spec:
         {{- end }}
     spec:
       serviceAccountName: {{ include "kubesage.serviceAccountName" . }}
+      # No service links: a Service named kubesage would otherwise inject KUBESAGE_PORT=tcp://... and friends.
+      enableServiceLinks: false
       securityContext:
         {{- toYaml .Values.podSecurityContext | nindent 8 }}
       {{- with (include "kubesage.podExtras" . | trim) }}{{ . | nindent 6 }}{{ end }}

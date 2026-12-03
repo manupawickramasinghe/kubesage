@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from kubesage import yamlutil
 
 CHART_REPO = "https://github.com/manupawickramasinghe/kubesage"
+CHART_OCI = "oci://ghcr.io/manupawickramasinghe/charts/kubesage"
 CHART_PATH = "charts/kubesage"
 IN_CLUSTER = "https://kubernetes.default.svc"
 PART_OF = {"app.kubernetes.io/part-of": "kubesage"}
@@ -46,6 +47,12 @@ class Options:
     install: bool = False
     chart_repo: str = CHART_REPO
     chart_revision: str = "main"
+    # git: the chart from chart_repo at chart_revision (works before any release). oci: the published chart,
+    # oci://ghcr.io/manupawickramasinghe/charts/kubesage at chart_version: a few kB instead of cloning a repo
+    # that also holds the demo video.
+    chart_source: str = "git"
+    chart_oci: str = CHART_OCI
+    chart_version: str = ""
     install_namespace: str = "kubesage"
     values: dict = field(default_factory=dict)
 
@@ -129,21 +136,27 @@ def _argocd_install(opts: Options) -> dict:
     values = _install_values(opts, "argocd")
     if values:
         helm["valuesObject"] = values
+    if opts.chart_source == "oci":
+        registry, _, chart = opts.chart_oci.removeprefix("oci://").rpartition("/")
+        source = {"repoURL": registry, "chart": chart, "targetRevision": opts.chart_version or "*", "helm": helm}
+    else:
+        source = {"repoURL": opts.chart_repo, "targetRevision": opts.chart_revision, "path": CHART_PATH, "helm": helm}
     return {
         "apiVersion": "argoproj.io/v1alpha1", "kind": "Application",
         "metadata": {"name": "kubesage", "namespace": opts.argocd_namespace, "labels": dict(PART_OF)},
         "spec": {
             "project": opts.project,
-            "source": {"repoURL": opts.chart_repo, "targetRevision": opts.chart_revision, "path": CHART_PATH,
-                       "helm": helm},
+            "source": source,
             "destination": {"server": opts.destination, "namespace": opts.install_namespace},
             "syncPolicy": {"automated": {"prune": True, "selfHeal": True},
                            "syncOptions": ["CreateNamespace=true", "ServerSideApply=true"]}}}
 
 
 def _flux_source(name: str, opts: Options, url: str, revision: str, *, ignore: str | None = None,
-                 secret: str = "", interval: str = "1m") -> dict:
-    spec: dict = {"interval": interval, "url": url, "ref": {"branch": revision}}
+                 secret: str = "", interval: str = "1m", timeout: str = "3m") -> dict:
+    # The default 60 s clone timeout is too short for a repo with large files on a slow link (this one carries
+    # the demo video: Flux timed out cloning it in testing).
+    spec: dict = {"interval": interval, "timeout": timeout, "url": url, "ref": {"branch": revision}}
     if secret:
         spec["secretRef"] = {"name": secret}
     if ignore:
@@ -163,24 +176,46 @@ def _flux_kustomization(opts: Options, namespace: str, source: str) -> dict:
 
 
 def _flux_install(opts: Options) -> list[dict]:
-    source = _flux_source("kubesage", opts, opts.chart_repo, opts.chart_revision, interval="1h",
-                          ignore="/*\n!/charts/kubesage/\n")
     release: dict = {
         "apiVersion": "helm.toolkit.fluxcd.io/v2", "kind": "HelmRelease",
         "metadata": {"name": "kubesage", "namespace": opts.flux_namespace, "labels": dict(PART_OF)},
         "spec": {"interval": "30m", "releaseName": "kubesage", "targetNamespace": opts.install_namespace,
-                 "chart": {"spec": {"chart": "./" + CHART_PATH, "reconcileStrategy": "Revision",
-                                    "sourceRef": {"kind": "GitRepository", "name": "kubesage"}}},
                  "install": {"createNamespace": True, "remediation": {"retries": 3}},
                  "upgrade": {"remediation": {"retries": 3}}}}
+    if opts.chart_source == "oci":
+        ref = {"semver": opts.chart_version} if opts.chart_version else {"semver": ">=0.0.0"}
+        source = {"apiVersion": "source.toolkit.fluxcd.io/v1", "kind": "OCIRepository",
+                  "metadata": {"name": "kubesage", "namespace": opts.flux_namespace, "labels": dict(PART_OF)},
+                  "spec": {"interval": "1h", "url": opts.chart_oci, "ref": ref,
+                           "layerSelector": {"mediaType": "application/vnd.cncf.helm.chart.content.v1.tar+gzip",
+                                             "operation": "copy"}}}
+        release["spec"]["chartRef"] = {"kind": "OCIRepository", "name": "kubesage"}
+    else:
+        source = _flux_source("kubesage", opts, opts.chart_repo, opts.chart_revision, interval="1h",
+                              ignore="/*\n!/charts/kubesage/\n", timeout="5m")
+        release["spec"]["chart"] = {"spec": {"chart": "./" + CHART_PATH, "reconcileStrategy": "Revision",
+                                             "sourceRef": {"kind": "GitRepository", "name": "kubesage"}}}
     if values := _install_values(opts, "flux"):
         release["spec"]["values"] = values
     return [source, release]
 
 
+def _argocd_oci_repository(opts: Options) -> dict:
+    """Argo CD reads Helm charts from an OCI registry only once the registry is declared, OCI enabled."""
+    registry = opts.chart_oci.removeprefix("oci://").rpartition("/")[0]
+    return {"apiVersion": "v1", "kind": "Secret",
+            "metadata": {"name": "kubesage-charts", "namespace": opts.argocd_namespace,
+                         "labels": {"argocd.argoproj.io/secret-type": "repository", **PART_OF}},
+            "stringData": {"type": "helm", "name": "kubesage-charts", "url": registry, "enableOCI": "true"}}
+
+
 def argocd(opts: Options) -> list[dict]:
     _check(opts)
-    docs = [_argocd_install(opts)] if opts.install else []
+    docs = []
+    if opts.install:
+        if opts.chart_source == "oci":
+            docs.append(_argocd_oci_repository(opts))
+        docs.append(_argocd_install(opts))
     if opts.appset:
         docs.append(_argocd_appset(opts))
     else:

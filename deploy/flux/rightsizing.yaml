@@ -10,6 +10,7 @@ metadata:
     app.kubernetes.io/part-of: kubesage
 spec:
   interval: 1m
+  timeout: 3m
   url: https://github.com/manupawickramasinghe/kubesage
   ref:
     branch: main

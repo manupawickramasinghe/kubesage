@@ -21,6 +21,7 @@ spec:
         spec:
           restartPolicy: Never
           serviceAccountName: kubesage
+          enableServiceLinks: false  # else the kubesage Service injects KUBESAGE_PORT=tcp://...
           securityContext:
             runAsNonRoot: true
             runAsUser: 10001

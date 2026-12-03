@@ -25,6 +25,8 @@ for f in deploy/flux/*.yaml; do cp "$f" "$OUT/flux-$(basename "$f")"; done
   --auto-sync > "$OUT/bootstrap-argocd.yaml"
 "$KUBESAGE" bootstrap flux --repo-url https://github.com/example/gitops --namespaces shop,api --install \
   --values "$OUT/init/values.yaml" > "$OUT/bootstrap-flux.yaml"
+"$KUBESAGE" bootstrap argocd --install --chart-source oci --chart-version 0.2.0 > "$OUT/bootstrap-argocd-oci.yaml"
+"$KUBESAGE" bootstrap flux --install --chart-source oci --chart-version '0.2.x' > "$OUT/bootstrap-flux-oci.yaml"
 
 kubeconform -strict -summary -kubernetes-version "$KUBE_VERSION" \
   -schema-location default \

@@ -4,3 +4,9 @@ apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
   - ../../../../deploy/k8s/demo
+patches:
+  # deploy/k8s/demo pins its pods to the demo cluster's labelled machines; the example runs on any node.
+  - target: {kind: Deployment}
+    patch: |-
+      - op: remove
+        path: /spec/template/spec/nodeSelector

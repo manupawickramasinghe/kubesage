@@ -147,3 +147,24 @@ def test_forge_errors_never_echo_the_token():
         forge.open_pull_request("git@github.com:me/r.git", head="h", base="main", title="t", body="b", token="")
     with pytest.raises(forge.ForgeError, match="unknown forge"):
         forge.provider_for(forge.parse_remote("git@x:a/b"), "bitbucket")
+
+
+def test_install_from_the_published_oci_chart():
+    flux = docs(bootstrap.render("flux", bootstrap.Options(repo_url="", install=True, chart_source="oci",
+                                                           chart_version="0.2.x")))
+    source, release = flux
+    assert source["kind"] == "OCIRepository" and source["spec"]["url"] == bootstrap.CHART_OCI
+    assert source["spec"]["ref"] == {"semver": "0.2.x"}
+    assert release["spec"]["chartRef"] == {"kind": "OCIRepository", "name": "kubesage"} and "chart" not in release["spec"]
+    repo, app = docs(bootstrap.render("argocd", bootstrap.Options(repo_url="", install=True, chart_source="oci")))
+    assert repo["kind"] == "Secret" and repo["metadata"]["labels"]["argocd.argoproj.io/secret-type"] == "repository"
+    assert repo["stringData"] == {"type": "helm", "name": "kubesage-charts", "url": "ghcr.io/manupawickramasinghe/charts",
+                                  "enableOCI": "true"}
+    src = app["spec"]["source"]
+    assert (src["repoURL"], src["chart"], src["targetRevision"]) == ("ghcr.io/manupawickramasinghe/charts", "kubesage", "*")
+
+
+def test_git_sources_allow_a_slow_clone():
+    out = docs(bootstrap.render("flux", bootstrap.Options(repo_url=REPO, namespaces=["shop"], install=True)))
+    timeouts = {d["metadata"]["name"]: d["spec"]["timeout"] for d in out if d["kind"] == "GitRepository"}
+    assert timeouts == {"kubesage": "5m", "kubesage-gitops": "3m"}

@@ -10,6 +10,7 @@ metadata:
     app.kubernetes.io/part-of: kubesage
 spec:
   interval: 1h
+  timeout: 5m
   url: https://github.com/manupawickramasinghe/kubesage
   ref:
     branch: main
@@ -28,13 +29,6 @@ spec:
   interval: 30m
   releaseName: kubesage
   targetNamespace: kubesage
-  chart:
-    spec:
-      chart: ./charts/kubesage
-      reconcileStrategy: Revision
-      sourceRef:
-        kind: GitRepository
-        name: kubesage
   install:
     createNamespace: true
     remediation:
@@ -42,3 +36,10 @@ spec:
   upgrade:
     remediation:
       retries: 3
+  chart:
+    spec:
+      chart: ./charts/kubesage
+      reconcileStrategy: Revision
+      sourceRef:
+        kind: GitRepository
+        name: kubesage

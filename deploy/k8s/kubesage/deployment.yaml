@@ -16,6 +16,7 @@ spec:
       labels: {app: kubesage}
     spec:
       serviceAccountName: kubesage
+      enableServiceLinks: false  # else the kubesage Service injects KUBESAGE_PORT=tcp://...
       automountServiceAccountToken: true
       securityContext:
         runAsNonRoot: true

@@ -300,7 +300,9 @@ def cmd_gitops(args: argparse.Namespace) -> None:
                             push=args.push, open_pr=args.open_pr)
     except (FileNotFoundError, gitops.GitOpsError) as exc:
         sys.exit(str(exc))
-    console.print(f"committed {out.commit[:10]} on branch {out.branch} in {args.repo} ({len(out.files)} files under {args.path}/)")
+    where = sorted({f.rsplit("/", 1)[0] for f in out.files if "/" in f}) or [args.path]
+    console.print(f"committed {out.commit[:10]} on branch {out.branch} in {args.repo} "
+                  f"({len(out.files)} files under {', '.join(w + '/' for w in where)})", soft_wrap=True)
     if out.pr_url:
         console.print(f"pull request: {out.pr_url}")
     elif out.pushed:
@@ -550,6 +552,7 @@ def cmd_bootstrap(args: argparse.Namespace) -> None:
                              flux_namespace=args.flux_namespace, secret_ref=args.secret_ref or "",
                              interval=args.interval, prune=args.prune, install=args.install,
                              chart_repo=args.chart_repo, chart_revision=args.chart_revision,
+                             chart_source=args.chart_source, chart_version=args.chart_version,
                              install_namespace=args.install_namespace, values=values)
     try:
         text = bootstrap.render(args.controller, opts)
@@ -612,6 +615,10 @@ def main(argv: list[str] | None = None) -> None:
     bs.add_argument("--chart-repo", default="https://github.com/manupawickramasinghe/kubesage",
                     help="install: the git repo holding charts/kubesage (your fork)")
     bs.add_argument("--chart-revision", default="main")
+    bs.add_argument("--chart-source", choices=("git", "oci"), default="git",
+                    help="install: the chart from --chart-repo (git, works before any release) or the published "
+                         "OCI chart (a small download; needs a release tag)")
+    bs.add_argument("--chart-version", default="", help="install with --chart-source oci: a version or semver range")
     bs.add_argument("--install-namespace", default="kubesage")
     bs.add_argument("--prune", action=argparse.BooleanOptionalAction, default=None,
                     help="delete what leaves Git (default: off for Argo CD, on for Flux)")
@@ -708,9 +715,11 @@ def main(argv: list[str] | None = None) -> None:
 
     sv = sub.add_parser("serve", help="web UI: analyze, apply, spike and watch the cluster live")
     _common(sv)
-    sv.add_argument("--host", default=_env("KUBESAGE_HOST", "127.0.0.1"),
-                    help="0.0.0.0 to present from another machine, e.g. over Tailscale (env KUBESAGE_HOST)")
-    sv.add_argument("--port", type=int, default=_env_int("KUBESAGE_PORT", 8600))
+    # Not KUBESAGE_HOST/KUBESAGE_PORT: Kubernetes sets KUBESAGE_PORT=tcp://... in every pod of a namespace with
+    # a Service named kubesage (service links), which would crash the server it is meant to configure.
+    sv.add_argument("--host", default=_env("KUBESAGE_LISTEN_HOST", "127.0.0.1"),
+                    help="0.0.0.0 to present from another machine, e.g. over Tailscale (env KUBESAGE_LISTEN_HOST)")
+    sv.add_argument("--port", type=int, default=_env_int("KUBESAGE_LISTEN_PORT", 8600), help="(env KUBESAGE_LISTEN_PORT)")
     sv.add_argument("--mode", choices=("auto", "mock", "live"), default=_env("KUBESAGE_MODE", "auto"))
     sv.add_argument("--out-dir", default=_env("KUBESAGE_OUT_DIR", "out"))
     sv.add_argument("--gitops-repo", default=os.environ.get("KUBESAGE_GITOPS_REPO") or None,

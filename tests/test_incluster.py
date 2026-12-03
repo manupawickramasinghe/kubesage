@@ -90,3 +90,47 @@ def test_both_pods_read_the_operator_config_dir_and_keep_the_ring_off_dev_shm():
         assert env["KUBESAGE_CONFIG_DIR"] == mounts["config"] == "/etc/kubesage/config"
         assert env["KUBESAGE_RING"].startswith(mounts["tmp"])
         assert any(v.get("configMap", {}).get("name") == "kubesage-config" for v in pod["volumes"])
+
+
+def test_no_kubesage_setting_collides_with_kubernetes_service_links():
+    """A Service named kubesage makes Kubernetes inject KUBESAGE_PORT=tcp://..., KUBESAGE_SERVICE_HOST and
+    KUBESAGE_PORT_8600_TCP* into pods that keep service links. A setting with one of those names would be
+    overwritten, as KUBESAGE_PORT once was (the server exited: "is not a whole number")."""
+    import re
+
+    reserved = re.compile(r"^KUBESAGE_(PORT|SERVICE_HOST|SERVICE_PORT)(_|$)")
+    names = set()
+    for path in [*(ROOT / "kubesage").rglob("*.py"), ROOT / "scripts/in-cluster-analyze.sh"]:
+        code = "\n".join(line.split("#", 1)[0] for line in path.read_text().splitlines())  # comments may name them
+        names |= set(re.findall(r"\bKUBESAGE_[A-Z0-9_]+\b", code))
+    assert not sorted(n for n in names if reserved.match(n))
+    for name in ("deployment.yaml", "cronjob.yaml"):
+        doc = next(d for d in _docs(name) if d["kind"] in ("Deployment", "CronJob"))
+        spec = doc["spec"]["template"]["spec"] if doc["kind"] == "Deployment" else doc["spec"]["jobTemplate"]["spec"]["template"]["spec"]
+        assert spec["enableServiceLinks"] is False
+
+
+def test_kubectl_uses_the_pods_service_account_when_nothing_else_is_configured(tmp_path, monkeypatch):
+    from kubesage import apply
+
+    sa = tmp_path / "sa"
+    sa.mkdir()
+    (sa / "token").write_text("t0ken")
+    (sa / "ca.crt").write_text("ca")
+    (sa / "namespace").write_text("kubesage\n")
+    monkeypatch.setattr(apply, "SERVICE_ACCOUNT", sa)
+    monkeypatch.setattr(apply, "REPO_BIN", tmp_path / "no-bin")
+    monkeypatch.setattr(apply.tempfile, "gettempdir", lambda: str(tmp_path))
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("KUBECONFIG", raising=False)
+    monkeypatch.delenv("KUBERNETES_SERVICE_HOST", raising=False)
+    assert "--kubeconfig" not in apply.kubectl_base()  # not in a pod
+    monkeypatch.setenv("KUBERNETES_SERVICE_HOST", "10.43.0.1")
+    monkeypatch.setenv("KUBERNETES_SERVICE_PORT", "443")
+    cmd = apply.kubectl_base()
+    config = yaml.safe_load(Path(cmd[cmd.index("--kubeconfig") + 1]).read_text())
+    assert config["clusters"][0]["cluster"] == {"server": "https://10.43.0.1:443", "certificate-authority": str(sa / "ca.crt")}
+    assert config["users"][0]["user"] == {"tokenFile": str(sa / "token")}  # never the token itself
+    assert config["contexts"][0]["context"]["namespace"] == "kubesage"
+    monkeypatch.setenv("KUBECONFIG", "/somewhere/else")
+    assert "--kubeconfig" not in apply.kubectl_base()  # an explicit config always wins

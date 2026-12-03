@@ -13,9 +13,12 @@ use, diagnoses live incidents, and ships every fix as a reviewable git commit.
 [![KEDA](https://img.shields.io/badge/autoscaling-KEDA-0b6bcb)](docs/pipeline.md)
 [![LLM](https://img.shields.io/badge/LLM-any%20OpenAI--compatible%20API-6e56cf)](docs/configuration.md)
 [![Tests](https://github.com/manupawickramasinghe/kubesage/actions/workflows/tests.yml/badge.svg)](https://github.com/manupawickramasinghe/kubesage/actions/workflows/tests.yml)
-[![Suite](https://img.shields.io/badge/tests-279%20unit%20%C2%B7%2043%20browser-2ea44f)](docs/testing.md)
+[![Suite](https://img.shields.io/badge/tests-344%20unit%20%C2%B7%2043%20browser-2ea44f)](docs/testing.md)
+[![Helm](https://img.shields.io/badge/helm-chart-0F1689?logo=helm&logoColor=white)](charts/kubesage)
+[![GitOps](https://img.shields.io/badge/GitOps-Argo%20CD%20%C2%B7%20Flux-ef7b4d?logo=argo&logoColor=white)](docs/gitops.md)
 
-**[▶ Demo video](demo/video/kubesage-demo.mp4)** · [Quickstart](#quickstart) · [How it works](#how-it-works) ·
+**[▶ Demo video](demo/video/kubesage-demo.mp4)** · [Quickstart](#quickstart) ·
+[In your cluster: Helm, Argo CD, Flux](#in-your-cluster-helm-argo-cd-and-flux) · [How it works](#how-it-works) ·
 [Cost allocation](#cost-allocation-where-the-money-goes) · [KubeSage and Kubecost](#kubesage-and-kubecost) ·
 [Control Center](#the-ai-control-center) · [Documentation](#documentation)
 
@@ -82,11 +85,19 @@ Requirements: Docker and Python 3.11+. No API key is needed: without one, every 
 deterministic mock mode.
 
 ```bash
+make demo     # venv, VictoriaMetrics + Grafana, 30 days of a small shop's metrics, costs, a right-sizing run
+make serve    # the AI Control Center on http://127.0.0.1:8600 (prints the API token to paste)
+```
+
+`make help` lists the rest. The same by hand:
+
+```bash
 python3 -m venv .venv && .venv/bin/pip install -e '.[dev]'
 docker compose up -d                  # VictoriaMetrics :8428, Grafana :3300, vmalert + Alertmanager :9193
 .venv/bin/kubesage simulate           # backfill 30 days of a small shop's cluster (~2.4M samples, ~3 s)
 .venv/bin/kubesage costs              # where the bill goes: namespaces, teams, idle, budgets, findings
 .venv/bin/kubesage analyze            # right-size the demo namespace; writes out/<run>/report.json and manifests/
+export KUBESAGE_API_TOKEN=$(openssl rand -hex 24)
 .venv/bin/kubesage serve              # the AI Control Center on http://127.0.0.1:8600
 ```
 
@@ -102,11 +113,41 @@ set -a; . ./.env; set +a
 (Cerebras also ships: `CEREBRAS_API_KEY=...` plus `KUBESAGE_MODELS=cerebras`.)
 
 **Your key, your cluster:** any OpenAI-compatible endpoint works (copy a profile in `config/models.*.yaml`
-and edit the base URL, model IDs and prices), and KubeSage reads any Prometheus/VictoriaMetrics plus your
-kubeconfig — no KubeSage agent is installed in the cluster. Point it at your instance types
-(`config/skus.yaml`) and your own sales calendar (`config/calendar.yaml`) and the math is yours.
-[docs/getting-started.md](docs/getting-started.md) walks all three paths — no key, your key, your
-cluster — with the metric series and files each one needs.
+and edit the base URL, model IDs and prices), and KubeSage reads any Prometheus-compatible endpoint
+(Prometheus, VictoriaMetrics, Thanos, Mimir, Grafana Cloud; bearer, basic auth, tenant headers and mTLS
+supported) plus your kubeconfig — no KubeSage agent is installed in the cluster. Two commands make it yours:
+
+```bash
+kubesage init my-kubesage --cloud aws --tz Europe/London --namespace shop,payments   # aws | gcp | azure prices
+set -a; . my-kubesage/kubesage.env; set +a
+kubesage doctor      # metrics, every series and label it needs, prices, model key, kubectl, KEDA: with the fix for each
+```
+
+[docs/getting-started.md](docs/getting-started.md) walks all four paths — no key, your key, your cluster, in
+the cluster with Argo CD or Flux — with the metric series and files each one needs.
+
+### In your cluster: Helm, Argo CD and Flux
+
+KubeSage runs in the cluster with **read-only** access and proposes changes as Git commits: every week it
+right-sizes your namespaces, commits one kustomize overlay per namespace to your GitOps repo, and opens a pull
+request (GitHub, GitLab, Gitea/Forgejo). Merging is the apply; Argo CD or Flux does the rest.
+
+```bash
+kubesage init my-kubesage --cloud aws --tz Europe/London --namespace shop --helm-values
+helm install kubesage charts/kubesage -n kubesage --create-namespace -f my-kubesage/values.yaml
+
+# or let your controller install it, and apply the overlays it commits after each merge:
+kubesage bootstrap argocd --install --values my-kubesage/values.yaml   # Application from the chart
+kubesage bootstrap argocd --repo-url https://github.com/you/gitops --appset --auto-sync
+kubesage bootstrap flux   --install --values my-kubesage/values.yaml   # GitRepository + HelmRelease
+kubesage bootstrap flux   --repo-url ssh://git@github.com/you/gitops --namespaces shop
+```
+
+Both were verified on a live cluster: KubeSage installed through a Flux HelmRelease and an Argo CD
+Application, the analysis job committing overlays, and the overlays applied with KEDA in charge of replicas
+([docs/gitops.md](docs/gitops.md#verified-on-a-real-cluster-34-december-2026)). The chart is in
+[charts/kubesage](charts/kubesage), ready-made controller objects in [deploy/argocd](deploy/argocd) and
+[deploy/flux](deploy/flux), and a complete example repo layout in [examples/gitops](examples/gitops).
 
 ### Run it on a cluster
 
@@ -288,7 +329,9 @@ Every part of every view is explained in the [UI guide](docs/ui-guide.md).
 |---|---|
 | Model tiers, prices and provider | [`config/models.yaml`](config/models.yaml), or a profile `config/models.<name>.yaml` selected with `KUBESAGE_MODELS=<name>` |
 | Agent team models | [`agents/models.yaml`](agents/models.yaml), one size (`small`, `medium`, `large`) per agent |
-| Machine catalog and prices | [`config/skus.yaml`](config/skus.yaml) |
+| Machine catalog and prices | [`config/skus.yaml`](config/skus.yaml) (demo), or real list prices with `KUBESAGE_SKUS=aws\|gcp\|azure` ([`config/skus.aws.yaml`](config/skus.aws.yaml), [`gcp`](config/skus.gcp.yaml), [`azure`](config/skus.azure.yaml)) |
+| Your own copies of any of these | a directory named by `KUBESAGE_CONFIG_DIR` (`kubesage init` writes one); catalogs you leave out come from the repo, the calendar and costs never do |
+| Metrics endpoint and its auth | `KUBESAGE_VM_URL` and `KUBESAGE_PROM_*`, see [docs/configuration.md](docs/configuration.md#reaching-your-metrics) |
 | Teams, shared namespaces, storage price and budgets | [`config/costs.yaml`](config/costs.yaml), see [docs/costs.md](docs/costs.md) |
 | Business calendar (working hours, sales, holidays) | [`config/calendar.yaml`](config/calendar.yaml), see [docs/calendar.md](docs/calendar.md) |
 | Platform rules for the agents | [`agents/rules/`](agents/rules/), plain English |
@@ -302,13 +345,16 @@ lists every environment variable.
 
 | command | what it does |
 |---|---|
+| `kubesage init` | Write your own config directory: your cloud's prices, calendar, teams and budgets, an env file, Helm values |
+| `kubesage doctor` | Check config, metrics endpoint, every series and label the analysis reads, kubectl, KEDA, Argo CD/Flux and tools; exits 1 on a failure |
+| `kubesage bootstrap` | Print Argo CD (Application, ApplicationSet) or Flux (GitRepository, Kustomization, HelmRelease) objects that install KubeSage and apply its overlays |
 | `kubesage simulate` | Generate N days of synthetic metrics for a small cluster and backfill them |
 | `kubesage costs` | Cost allocation for every namespace: by namespace, workload or team, with idle cost, budgets and findings |
 | `kubesage budgets` | Check the budgets in `config/costs.yaml`; exits 1 when one is over |
 | `kubesage stats` | Stage 1 only: deterministic statistics, no LLM calls |
 | `kubesage analyze` | The full pipeline: stats → triage → recommendations → node pool. `--namespace a,b` or `--all-namespaces` covers more than one |
 | `kubesage apply` | Apply a run's manifests (the latest by default; `--dry-run` for a server-side check) |
-| `kubesage gitops` | Commit a run to a GitOps repo as a kustomize overlay, optionally opening a PR |
+| `kubesage gitops` | Commit a run to a GitOps repo as kustomize overlays, one per namespace, optionally opening a PR (gh, or the GitHub/GitLab/Gitea API) |
 | `kubesage realized` | Did the saving a run promised show up? Compares its snapshot with the cluster now |
 | `kubesage whatif` | Replicas and dollars for a different traffic multiplier, per calendar event or recurring peak |
 | `kubesage calendar` | Draft calendar events from the metrics (`suggest`) or an `.ics` file (`import`); writes only with `--approve` |
@@ -334,9 +380,12 @@ kubesage/            the Python package
 agents/              one folder per agent (prompt, collector, model size), models.yaml, rules/
 dashboard/           the Control Center: HTML, CSS and JavaScript, no build step
 gitops/              the lab apps and node pools the test cases deploy and the Executor edits
-config/              model profiles and the machine catalog
-deploy/              Grafana, alert rules, monitoring and demo manifests
-scripts/             cluster up/down, joining a machine, live metrics, demo reset, cleanup
+config/              model profiles and the machine catalogs (demo, aws, gcp, azure)
+charts/kubesage/     the Helm chart: read-only UI, analysis and budget CronJobs, values schema
+deploy/              Grafana, alert rules, monitoring, demo manifests, plain in-cluster manifests,
+                     argocd/ and flux/ objects (output of `kubesage bootstrap`)
+examples/gitops/     a GitOps repo layout: an app base and the overlay KubeSage commits for it
+scripts/             cluster up/down, joining a machine, live metrics, demo reset, cleanup, manifest validation
 docs/                guides, architecture, runbook, test results
 tests/               pytest suite and browser checks
 ```
@@ -345,7 +394,11 @@ tests/               pytest suite and browser checks
 
 | guide | read it for |
 |---|---|
-| [UI guide](docs/ui-guide.md) | **Start here.** Every view, what each shape and number means, and how to present the demo |
+| [Getting started](docs/getting-started.md) | **Start here to run it:** no key, your key, your cluster, or in the cluster with Argo CD or Flux |
+| [GitOps: Argo CD and Flux](docs/gitops.md) | Installing KubeSage, the overlays it commits, pull requests, the replica hand-over, and what was verified live |
+| [In-cluster](docs/in-cluster.md) | What runs where in the cluster, the read-only model, the chart's settings |
+| [Configuration](docs/configuration.md) | Config directories, model and price profiles, every environment variable, metrics authentication |
+| [UI guide](docs/ui-guide.md) | Every view, what each shape and number means, and how to present the demo |
 | [Agent team](docs/agents.md) | Sub-agents → Thinker → Executor, test cases, alerts, the RAM ring, tmux and PRs |
 | [Architecture](docs/architecture.md) | Components, data flow, design decisions and a code map |
 | [Pipeline](docs/pipeline.md) | Statistics, triage and routing, guardrails, manifests and the cost model |
@@ -361,7 +414,8 @@ tests/               pytest suite and browser checks
 ## Testing
 
 ```bash
-.venv/bin/python -m pytest -q                                          # 279 tests, no cluster or API key needed
+.venv/bin/python -m pytest -q                                          # 344 tests, no cluster or API key needed
+scripts/validate-manifests.sh                                          # chart, kustomize, Argo CD and Flux objects vs. their schemas
 .venv/bin/pip install playwright && .venv/bin/python -m playwright install chromium
 .venv/bin/python tests/browser_smoke.py --output-dir /tmp/kubesage-browser   # 43 UI checks against a mocked API
 ```
