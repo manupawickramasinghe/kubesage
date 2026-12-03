@@ -10,6 +10,7 @@ from dataclasses import dataclass
 import httpx
 import numpy as np
 
+from kubesage.metrics.client import http_client
 from kubesage.simulate.scenarios import TimeAxis, Workload
 from kubesage.timeutil import local_parts
 
@@ -104,7 +105,7 @@ def import_to_vm(vm_url: str, series: list[Series], *, namespace: str, replace: 
             record.append(entry)
         resp.raise_for_status()
 
-    with httpx.Client(base_url=vm_url.rstrip("/"), timeout=120) as http:
+    with http_client(vm_url, 120) as http:
         if replace:
             # Re-running the simulator must not interleave two datasets under the same labels.
             call(http, "POST", "/api/v1/admin/tsdb/delete_series",

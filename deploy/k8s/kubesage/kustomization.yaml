@@ -1,10 +1,11 @@
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
-# Flux or `kubectl apply -k deploy/k8s/kubesage`. The *.example.yaml files are NOT
-# resources: create the real Secrets (and optional ConfigMap) imperatively first,
-# per secret.example.yaml / configmap.example.yaml.
+# `kubectl apply -k deploy/k8s/kubesage`, Argo CD or Flux. The Helm chart (charts/kubesage) is the
+# configurable way to install; this is the plain-manifest one. secret.example.yaml is NOT a resource: create
+# the real Secrets imperatively first, as it describes.
 resources:
   - namespace.yaml
+  - configmap.yaml
   - rbac.yaml
   - pvc.yaml
   - deployment.yaml

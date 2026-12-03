@@ -26,7 +26,7 @@ from urllib.parse import parse_qs, urlsplit
 import yaml
 
 from kubesage import apply, gitops, journal, kubestats, live, ring
-from kubesage.config import CONFIG_DIR, load_models, load_skus
+from kubesage.config import load_models, load_skus, profile_files
 from kubesage.service import AnalysisError, analyze_now, resolve_mode
 from kubesage.web import shell
 from kubesage.web.team_api import TeamApi
@@ -47,7 +47,7 @@ class Settings:
     out_dir: Path
     gitops_repo: Path | None = None
     gitops_base: str | None = None
-    gitops_path: str = "kubesage/demo"
+    gitops_path: str = "kubesage/{namespace}"
     alertmanager: str = "http://localhost:9193"
     agent_prs: bool = False   # let the Executor push branches and open pull requests
     auto_agents: bool = True  # run the agent team when a lab alert fires
@@ -670,7 +670,7 @@ class Api:
         node_usage = {m["metadata"]["name"]: (round(cpu_m(m["usage"]["cpu"])), round(mem_mi(m["usage"]["memory"])))
                       for m in (node_metrics or {}).get("items", [])}
         catalog = load_skus()
-        prices = {s.name: round(s.hourly_usd * catalog.hours_per_month, 2) for s in catalog.skus}
+        monthly = lambda sku: round(sku.hourly_usd * catalog.hours_per_month, 2) if sku else None
         by_node = {}
         for n in nodes["items"]:
             meta, status = n["metadata"], n["status"]
@@ -678,7 +678,7 @@ class Api:
             addresses = {a["type"]: a["address"] for a in status.get("addresses", [])}
             capacity, allocatable = status.get("capacity", {}), status.get("allocatable", {})
             used = node_usage.get(meta["name"])
-            pool = labels.get(catalog.node_label)
+            pool = labels.get(catalog.node_label) or labels.get("node.kubernetes.io/instance-type")
             by_node[meta["name"]] = {
                 "name": meta["name"], "ready": _ready(n), "created": meta.get("creationTimestamp"),
                 "role": "control-plane" if "node-role.kubernetes.io/control-plane" in labels else "worker",
@@ -694,7 +694,7 @@ class Api:
                 "alloc_mem_mi": round(mem_mi(allocatable["memory"])) if "memory" in allocatable else None,
                 "cpu_used_m": used[0] if used else None, "mem_used_mi": used[1] if used else None,
                 # The cost model, not the hardware: what this node's pool label costs in config/skus.yaml.
-                "pool": pool, "pool_monthly_usd": prices.get(pool),
+                "pool": pool, "pool_monthly_usd": monthly(catalog.find(pool)),
                 "pods": []}
         unscheduled = {"name": "(pending)", "host": "unscheduled", "pool": None, "ready": False, "role": "pending", "pods": []}
         scaling, deployments, active_jobs = {}, {}, []
@@ -786,7 +786,7 @@ def _api_key_names() -> set[str]:
     never echo back. Matching on names like *PASSWORD* instead would also scrub short public values everywhere
     (GRAFANA_ADMIN_PASSWORD=admin turned every "admin" in a node or pod name into "[redacted]")."""
     names = set()
-    for path in CONFIG_DIR.glob("models*.yaml"):
+    for path in profile_files("models").values():
         try:
             names.add(yaml.safe_load(path.read_text())["provider"]["api_key_env"])
         except (OSError, KeyError, TypeError, yaml.YAMLError):

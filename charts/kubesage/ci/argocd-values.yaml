@@ -1,0 +1,13 @@
+# The shape the Argo CD example uses: the Secret comes from outside the chart, nothing is generated.
+secrets: {create: false, existingSecret: kubesage-secrets}
+metrics:
+  url: http://vmsingle-vm.monitoring.svc:8429
+  auth: {bearerTokenFile: /var/run/secrets/kubernetes.io/serviceaccount/token}
+ui:
+  persistence: {enabled: false}
+analysis:
+  gitops:
+    enabled: true
+    repoUrl: https://github.com/example/gitops.git
+    auth: {tokenSecret: kubesage-git-token}
+    openPr: true

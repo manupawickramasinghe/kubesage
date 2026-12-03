@@ -1,4 +1,4 @@
-"""kubesage simulate | stats | analyze | costs | budgets | apply | serve ..."""
+"""kubesage init | doctor | simulate | stats | analyze | costs | budgets | apply | gitops | bootstrap | serve ..."""
 from __future__ import annotations
 
 import argparse
@@ -14,22 +14,37 @@ from kubesage.config import load_skus
 console = Console()
 
 
+def _env(name: str, default: str) -> str:
+    """A flag's default from KUBESAGE_<NAME>, so a container, a CronJob or a .env file configures every command
+    the same way. An empty variable counts as unset."""
+    return os.environ.get(name, "").strip() or default
+
+
+def _env_int(name: str, default: int) -> int:
+    value = _env(name, str(default))
+    try:
+        return int(value)
+    except ValueError:
+        sys.exit(f"{name}={value!r} is not a whole number")
+
+
 def _common(p: argparse.ArgumentParser) -> None:
-    p.add_argument("--vm", default=os.environ.get("KUBESAGE_VM_URL", "http://localhost:8428"),
-                   help="Prometheus/VictoriaMetrics base URL")
-    p.add_argument("--namespace", default="demo", help="the namespace to read; several separated by commas")
+    p.add_argument("--vm", default=_env("KUBESAGE_VM_URL", "http://localhost:8428"),
+                   help="Prometheus/VictoriaMetrics base URL (env KUBESAGE_VM_URL)")
+    p.add_argument("--namespace", default=_env("KUBESAGE_NAMESPACE", "demo"),
+                   help="the namespace to read; several separated by commas, or * for all (env KUBESAGE_NAMESPACE)")
     p.add_argument("-A", "--all-namespaces", dest="namespace", action="store_const", const="*",
                    help="every namespace except the shared ones in config/costs.yaml")
-    p.add_argument("--tz", default=os.environ.get("KUBESAGE_TZ", "Asia/Colombo"), help="timezone for daily patterns")
-    p.add_argument("--days", type=int, default=30)
+    p.add_argument("--tz", default=_env("KUBESAGE_TZ", "Asia/Colombo"), help="timezone for daily patterns (env KUBESAGE_TZ)")
+    p.add_argument("--days", type=int, default=_env_int("KUBESAGE_DAYS", 30), help="history to read (env KUBESAGE_DAYS)")
 
 
 def _cluster_wide(p: argparse.ArgumentParser) -> None:
     """Arguments of the commands that read every namespace."""
-    p.add_argument("--vm", default=os.environ.get("KUBESAGE_VM_URL", "http://localhost:8428"),
-                   help="Prometheus/VictoriaMetrics base URL")
-    p.add_argument("--tz", default=os.environ.get("KUBESAGE_TZ", "Asia/Colombo"), help="timezone the days are labelled in")
-    p.add_argument("--days", type=int, default=30)
+    p.add_argument("--vm", default=_env("KUBESAGE_VM_URL", "http://localhost:8428"),
+                   help="Prometheus/VictoriaMetrics base URL (env KUBESAGE_VM_URL)")
+    p.add_argument("--tz", default=_env("KUBESAGE_TZ", "Asia/Colombo"), help="timezone the days are labelled in")
+    p.add_argument("--days", type=int, default=_env_int("KUBESAGE_DAYS", 30))
 
 
 def cmd_simulate(args: argparse.Namespace) -> None:
@@ -171,7 +186,7 @@ def cmd_calendar(args: argparse.Namespace) -> None:
     from kubesage import config
     from kubesage.calendar_suggest import append_event, suggest_events
 
-    path = config.CONFIG_DIR / "calendar.yaml"
+    path = config.site_path("calendar.yaml")
     if args.action == "suggest":
         events, skipped = suggest_events(_stats(args), config.load_calendar()), []
     else:
@@ -285,7 +300,9 @@ def cmd_gitops(args: argparse.Namespace) -> None:
                             push=args.push, open_pr=args.open_pr)
     except (FileNotFoundError, gitops.GitOpsError) as exc:
         sys.exit(str(exc))
-    console.print(f"committed {out.commit[:10]} on branch {out.branch} in {args.repo} ({len(out.files)} files under {args.path}/)")
+    where = sorted({f.rsplit("/", 1)[0] for f in out.files if "/" in f}) or [args.path]
+    console.print(f"committed {out.commit[:10]} on branch {out.branch} in {args.repo} "
+                  f"({len(out.files)} files under {', '.join(w + '/' for w in where)})", soft_wrap=True)
     if out.pr_url:
         console.print(f"pull request: {out.pr_url}")
     elif out.pushed:
@@ -464,8 +481,95 @@ def cmd_testcase(args: argparse.Namespace) -> None:
         sys.exit(1)
 
 
+def cmd_doctor(args: argparse.Namespace) -> None:
+    """Check config, metrics, cluster and tools; exit 1 when something would stop KubeSage from working."""
+    import json
+
+    from kubesage import doctor
+
+    checks = doctor.run(vm=args.vm, namespace=args.namespace, days=args.days, tz=args.tz, cluster=args.cluster)
+    if args.json:
+        print(json.dumps(doctor.as_json(checks), indent=2))
+    else:
+        style = {"ok": "green", "warn": "yellow", "fail": "bold red", "skip": "dim"}
+        group = None
+        for c in checks:
+            if c.group != group:
+                group = c.group
+                console.print(f"[bold]{group}[/]")
+            console.print(f"  [{style[c.status]}]{c.status:<4}[/] {c.name:<40} {c.detail}", highlight=False,
+                          soft_wrap=True)
+            if c.fix and c.status in ("warn", "fail"):
+                console.print(f"       [dim]→ {c.fix}[/]", highlight=False, soft_wrap=True)
+    bad = doctor.failed(checks)
+    if bad:
+        sys.exit(f"{len(bad)} check(s) failed: {', '.join(c.name for c in bad)}")
+    if not args.json:
+        warned = sum(c.status == "warn" for c in checks)
+        console.print(f"[green]ready[/]{f' ({warned} warning(s))' if warned else ''}")
+
+
+def cmd_init(args: argparse.Namespace) -> None:
+    """Write a config directory for your cloud, calendar and budgets, and print the next steps."""
+    from kubesage import scaffold
+
+    directory = Path(args.dir)
+    try:
+        written = scaffold.init(directory, cloud=args.cloud, tz=args.tz, vm=args.vm, namespaces=args.namespace,
+                                force=args.force, helm=args.helm_values)
+    except ValueError as exc:
+        sys.exit(str(exc))
+    for w in written:
+        console.print(f"  {'[green]wrote[/]' if w.created else '[yellow]kept [/]'} {w.path}")
+    console.print(f"""
+Next:
+  set -a; . {directory / 'kubesage.env'}; set +a   # KUBESAGE_CONFIG_DIR, timezone, metrics URL, API token
+  kubesage doctor                                     # is everything reachable and complete?
+  kubesage costs                                      # where the bill goes (no model call)
+  kubesage analyze                                    # right-size; writes out/<run>/
+  kubesage serve                                      # the Control Center on http://127.0.0.1:8600""" +
+                  (f"""
+  helm install kubesage charts/kubesage -n kubesage --create-namespace -f {directory / 'values.yaml'}""" if args.helm_values else ""),
+                  highlight=False, soft_wrap=True)
+
+
+def cmd_bootstrap(args: argparse.Namespace) -> None:
+    """Print Argo CD or Flux objects that install KubeSage and apply its overlays after a merge."""
+    import yaml
+
+    from kubesage import bootstrap
+
+    namespaces = [n.strip() for n in (args.namespaces or "").split(",") if n.strip() and n.strip() not in ("*", "all")]
+    values = {}
+    if args.values:
+        try:
+            values = yaml.safe_load(Path(args.values).read_text()) or {}
+        except (OSError, yaml.YAMLError) as exc:
+            sys.exit(f"--values {args.values}: {exc}")
+    opts = bootstrap.Options(repo_url=args.repo_url or "", revision=args.revision, path=args.path, namespaces=namespaces,
+                             name_prefix=args.name_prefix, argocd_namespace=args.argocd_namespace,
+                             project=args.project, auto_sync=args.auto_sync, appset=args.appset,
+                             flux_namespace=args.flux_namespace, secret_ref=args.secret_ref or "",
+                             interval=args.interval, prune=args.prune, install=args.install,
+                             chart_repo=args.chart_repo, chart_revision=args.chart_revision,
+                             chart_source=args.chart_source, chart_version=args.chart_version,
+                             install_namespace=args.install_namespace, values=values)
+    try:
+        text = bootstrap.render(args.controller, opts)
+    except bootstrap.BootstrapError as exc:
+        sys.exit(str(exc))
+    if args.output:
+        Path(args.output).write_text(text)
+        console.print(f"wrote {args.output}")
+    else:
+        print(text, end="")
+
+
 def main(argv: list[str] | None = None) -> None:
+    from kubesage import __version__
+
     parser = argparse.ArgumentParser(prog="kubesage", description="AI FinOps agent for Kubernetes")
+    parser.add_argument("--version", action="version", version=f"kubesage {__version__}")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     sim = sub.add_parser("simulate", help="generate N days of synthetic demo metrics and backfill them")
@@ -477,6 +581,59 @@ def main(argv: list[str] | None = None) -> None:
     sim.add_argument("--no-fleet", dest="fleet", action="store_false",
                      help="only the demo namespace: skip the other namespaces, nodes and volumes `kubesage costs` reads")
     sim.set_defaults(func=cmd_simulate)
+
+    dr = sub.add_parser("doctor", help="check config, metrics, cluster and tools before the first run; exits 1 on a failure")
+    _common(dr)
+    dr.add_argument("--no-cluster", dest="cluster", action="store_false",
+                    help="skip the kubectl checks (the in-cluster job, or a machine without cluster access)")
+    dr.add_argument("--json", action="store_true")
+    dr.set_defaults(func=cmd_doctor)
+
+    it = sub.add_parser("init", help="write your own config directory: cloud prices, calendar, teams and budgets")
+    it.add_argument("dir", nargs="?", default="kubesage-config")
+    it.add_argument("--cloud", choices=("aws", "gcp", "azure", "demo"), default="aws",
+                    help="the machine catalog to start from (list prices; edit them to your contract)")
+    it.add_argument("--tz", default=_env("KUBESAGE_TZ", "UTC"), help="your users' timezone")
+    it.add_argument("--vm", default=_env("KUBESAGE_VM_URL", "http://localhost:8428"), help="Prometheus-compatible URL")
+    it.add_argument("--namespace", default=_env("KUBESAGE_NAMESPACE", "*"),
+                    help="namespaces to right-size, comma-separated, or * for all")
+    it.add_argument("--helm-values", action="store_true", help="also write values.yaml for charts/kubesage")
+    it.add_argument("--force", action="store_true", help="overwrite files that exist")
+    it.set_defaults(func=cmd_init)
+
+    bs = sub.add_parser("bootstrap", help="print Argo CD or Flux objects that install KubeSage and apply its "
+                                          "right-sizing overlays")
+    bs.add_argument("controller", choices=("argocd", "flux"))
+    bs.add_argument("--repo-url", default=os.environ.get("KUBESAGE_GITOPS_REPO_URL"),
+                    help="the GitOps repo KubeSage commits overlays to (env KUBESAGE_GITOPS_REPO_URL)")
+    bs.add_argument("--revision", default="main", help="its branch")
+    bs.add_argument("--path", default=_env("KUBESAGE_GITOPS_PATH", "kubesage/{namespace}"), help="overlay path template")
+    bs.add_argument("--namespaces", default=_env("KUBESAGE_NAMESPACE", ""), help="one Application/Kustomization each")
+    bs.add_argument("--name-prefix", default="kubesage-")
+    bs.add_argument("--install", action="store_true", help="also install KubeSage itself from its Helm chart")
+    bs.add_argument("--values", help="install: a values file for the chart (e.g. from `kubesage init --helm-values`)")
+    bs.add_argument("--chart-repo", default="https://github.com/manupawickramasinghe/kubesage",
+                    help="install: the git repo holding charts/kubesage (your fork)")
+    bs.add_argument("--chart-revision", default="main")
+    bs.add_argument("--chart-source", choices=("git", "oci"), default="git",
+                    help="install: the chart from --chart-repo (git, works before any release) or the published "
+                         "OCI chart (a small download; needs a release tag)")
+    bs.add_argument("--chart-version", default="", help="install with --chart-source oci: a version or semver range")
+    bs.add_argument("--install-namespace", default="kubesage")
+    bs.add_argument("--prune", action=argparse.BooleanOptionalAction, default=None,
+                    help="delete what leaves Git (default: off for Argo CD, on for Flux)")
+    argo = bs.add_argument_group("argocd")
+    argo.add_argument("--argocd-namespace", default="argocd")
+    argo.add_argument("--project", default="default")
+    argo.add_argument("--auto-sync", action="store_true", help="sync on merge instead of on a click")
+    argo.add_argument("--appset", action="store_true",
+                      help="one ApplicationSet over every overlay directory instead of one Application per namespace")
+    fl = bs.add_argument_group("flux")
+    fl.add_argument("--flux-namespace", default="flux-system")
+    fl.add_argument("--secret-ref", help="Secret with the GitOps repo's credentials (private repos)")
+    fl.add_argument("--interval", default="5m")
+    bs.add_argument("-o", "--output", help="write to this file instead of stdout")
+    bs.set_defaults(func=cmd_bootstrap)
 
     co = sub.add_parser("costs", help="cost allocation for the whole cluster: by namespace, workload or team, "
                                       "with idle cost, budgets and waste findings (no LLM)")
@@ -510,7 +667,7 @@ def main(argv: list[str] | None = None) -> None:
                                          "with the cluster now (no LLM)")
     _common(rl)
     rl.add_argument("run", nargs="?", help="run directory (default: the latest under --out-dir)")
-    rl.add_argument("--out-dir", default="out")
+    rl.add_argument("--out-dir", default=_env("KUBESAGE_OUT_DIR", "out"))
     rl.add_argument("--json", action="store_true")
     rl.set_defaults(func=cmd_realized)
 
@@ -526,24 +683,29 @@ def main(argv: list[str] | None = None) -> None:
 
     an = sub.add_parser("analyze", help="full pipeline: stats -> triage -> recommendations -> node pool")
     _common(an)
-    an.add_argument("--mode", choices=("auto", "mock", "live"), default="auto",
-                    help="auto = live if the API key env var is set, else mock")
-    an.add_argument("--out-dir", default="out")
+    an.add_argument("--mode", choices=("auto", "mock", "live"), default=_env("KUBESAGE_MODE", "auto"),
+                    help="auto = live if the API key env var is set, else mock (env KUBESAGE_MODE)")
+    an.add_argument("--out-dir", default=_env("KUBESAGE_OUT_DIR", "out"))
     an.set_defaults(func=cmd_analyze)
 
     ap = sub.add_parser("apply", help="apply a run's manifests to the cluster (latest run by default)")
     ap.add_argument("run", nargs="?", help="run directory, e.g. out/20261027-153916")
-    ap.add_argument("--out-dir", default="out")
+    ap.add_argument("--out-dir", default=_env("KUBESAGE_OUT_DIR", "out"))
     ap.add_argument("--dry-run", action="store_true", help="server-side dry run, change nothing")
     ap.set_defaults(func=cmd_apply)
 
     go = sub.add_parser("gitops", help="commit a run to a GitOps repo as a kustomize overlay, optionally open a PR")
-    go.add_argument("--repo", required=True, help="path to a local clone of the GitOps repo")
-    go.add_argument("--kustomize-base", required=True,
-                    help="kustomize resource the overlay patches, relative to --path (e.g. ../base)")
-    go.add_argument("--path", default="kubesage/demo", help="overlay directory inside the repo")
+    go.add_argument("--repo", default=os.environ.get("KUBESAGE_GITOPS_REPO") or None, required=not os.environ.get("KUBESAGE_GITOPS_REPO"),
+                    help="path to a local clone of the GitOps repo (env KUBESAGE_GITOPS_REPO)")
+    go.add_argument("--kustomize-base", default=os.environ.get("KUBESAGE_KUSTOMIZE_BASE") or None,
+                    required=not os.environ.get("KUBESAGE_KUSTOMIZE_BASE"),
+                    help="kustomize resource the overlay patches, relative to --path, e.g. ../../apps/{namespace} "
+                         "(env KUBESAGE_KUSTOMIZE_BASE)")
+    go.add_argument("--path", default=_env("KUBESAGE_GITOPS_PATH", "kubesage/{namespace}"),
+                    help="overlay directory inside the repo; {namespace} is replaced, one overlay per namespace "
+                         "(env KUBESAGE_GITOPS_PATH)")
     go.add_argument("--run", help="run directory (default: latest under --out-dir)")
-    go.add_argument("--out-dir", default="out")
+    go.add_argument("--out-dir", default=_env("KUBESAGE_OUT_DIR", "out"))
     go.add_argument("--branch", help="default: kubesage/rightsize-<run>")
     go.add_argument("--base-branch", help="default: the repo's current branch")
     go.add_argument("--remote", default="origin")
@@ -553,13 +715,18 @@ def main(argv: list[str] | None = None) -> None:
 
     sv = sub.add_parser("serve", help="web UI: analyze, apply, spike and watch the cluster live")
     _common(sv)
-    sv.add_argument("--host", default="127.0.0.1", help="0.0.0.0 to present from another machine (e.g. over Tailscale)")
-    sv.add_argument("--port", type=int, default=8600)
-    sv.add_argument("--mode", choices=("auto", "mock", "live"), default="auto")
-    sv.add_argument("--out-dir", default="out")
-    sv.add_argument("--gitops-repo", help="enable the GitOps PR button for this local repo clone")
-    sv.add_argument("--gitops-base", help="kustomize base relative to --gitops-path, e.g. ../base")
-    sv.add_argument("--gitops-path", default="kubesage/demo")
+    # Not KUBESAGE_HOST/KUBESAGE_PORT: Kubernetes sets KUBESAGE_PORT=tcp://... in every pod of a namespace with
+    # a Service named kubesage (service links), which would crash the server it is meant to configure.
+    sv.add_argument("--host", default=_env("KUBESAGE_LISTEN_HOST", "127.0.0.1"),
+                    help="0.0.0.0 to present from another machine, e.g. over Tailscale (env KUBESAGE_LISTEN_HOST)")
+    sv.add_argument("--port", type=int, default=_env_int("KUBESAGE_LISTEN_PORT", 8600), help="(env KUBESAGE_LISTEN_PORT)")
+    sv.add_argument("--mode", choices=("auto", "mock", "live"), default=_env("KUBESAGE_MODE", "auto"))
+    sv.add_argument("--out-dir", default=_env("KUBESAGE_OUT_DIR", "out"))
+    sv.add_argument("--gitops-repo", default=os.environ.get("KUBESAGE_GITOPS_REPO") or None,
+                    help="enable the GitOps PR button for this local repo clone")
+    sv.add_argument("--gitops-base", default=os.environ.get("KUBESAGE_KUSTOMIZE_BASE") or None,
+                    help="kustomize base relative to --gitops-path, e.g. ../base")
+    sv.add_argument("--gitops-path", default=_env("KUBESAGE_GITOPS_PATH", "kubesage/{namespace}"))
     sv.add_argument("--alertmanager", default=os.environ.get("KUBESAGE_ALERTMANAGER_URL", "http://localhost:9193"))
     sv.add_argument("--agent-prs", action="store_true",
                     help="let the Executor agent push branches and open pull requests on this repo's origin")
@@ -591,10 +758,10 @@ def main(argv: list[str] | None = None) -> None:
 
     ag = sub.add_parser("agents", help="the agent team: list it, or run it once")
     ag.add_argument("action", choices=("list", "run"))
-    ag.add_argument("--vm", default=os.environ.get("KUBESAGE_VM_URL", "http://localhost:8428"))
+    ag.add_argument("--vm", default=_env("KUBESAGE_VM_URL", "http://localhost:8428"))
     ag.add_argument("--alertmanager", default=os.environ.get("KUBESAGE_ALERTMANAGER_URL", "http://localhost:9193"))
-    ag.add_argument("--mode", choices=("auto", "mock", "live"), default="auto")
-    ag.add_argument("--out-dir", default="out")
+    ag.add_argument("--mode", choices=("auto", "mock", "live"), default=_env("KUBESAGE_MODE", "auto"))
+    ag.add_argument("--out-dir", default=_env("KUBESAGE_OUT_DIR", "out"))
     ag.add_argument("--open-pr", action="store_true", help="push the Executor's branch and open a PR")
     ag.set_defaults(func=cmd_agents)
 

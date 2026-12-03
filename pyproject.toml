@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "kubesage"
-version = "0.1.0"
+version = "0.2.0"
 description = "AI FinOps agent for Kubernetes: right-sizing, proactive KEDA scaling and node SKU optimisation behind a cost-aware multi-model LLM router"
 readme = "README.md"
 requires-python = ">=3.11"

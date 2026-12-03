@@ -73,3 +73,81 @@ def test_report_keeps_the_node_pool_notes_and_burst_warning(result):
     md = summary.markdown(result)
     for note in result.node_pool.notes:
         assert f"- note: {note}" in md
+
+
+# ── several namespaces, Argo CD waves, the replica hand-over, pull requests without gh ─────────────────────
+
+@pytest.fixture(scope="module")
+def two_namespaces(stats):
+    from kubesage.config import load_models, load_skus
+    from kubesage.llm.client import LLMClient
+    from kubesage.pipeline import analyze
+
+    both = [s for s in stats.values()] + [s.model_copy(update={"namespace": "staging"}) for s in stats.values()]
+    return analyze(both, llm=LLMClient(load_models(), "mock"), catalog=load_skus(), namespace="demo,staging",
+                   days=30, tz="Asia/Colombo", raw_points=10_000)
+
+
+@pytest.fixture
+def two_bases(gitops_repo):
+    repo, remote = gitops_repo
+    for ns in ("demo", "staging"):
+        (repo / "apps" / ns).mkdir(parents=True)
+        (repo / "apps" / ns / "kustomization.yaml").write_text(
+            f"apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nnamespace: {ns}\nresources: [../../base]\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "apps")
+    return repo, remote
+
+
+def test_a_run_over_several_namespaces_exports_one_overlay_each(two_namespaces, tmp_path, two_bases):
+    repo, remote = two_bases
+    run = write_run(two_namespaces, tmp_path / "runs/20260101-000000")
+    with pytest.raises(gitops.GitOpsError, match="must contain {namespace}"):
+        gitops.export(run, repo, path="kubesage/demo", kustomize_base="../../apps/demo")
+    out = gitops.export(run, repo, path="kubesage/{namespace}", kustomize_base="../../apps/{namespace}", push=True)
+    assert git(remote, "rev-parse", out.branch) == out.commit
+    tree = git(repo, "ls-tree", "-r", "--name-only", out.branch, "kubesage/").split("\n")
+    for ns in ("demo", "staging"):
+        assert f"kubesage/{ns}/kustomization.yaml" in tree and f"kubesage/{ns}/REPORT.md" in tree
+        assert f"kubesage/{ns}/checkout-web.keda.yaml" in tree  # the <namespace>. prefix is gone
+    kust = yaml.safe_load(git(repo, "show", f"{out.branch}:kubesage/staging/kustomization.yaml"))
+    assert kust["resources"][0] == "../../apps/staging"
+    so = yaml.safe_load(git(repo, "show", f"{out.branch}:kubesage/staging/checkout-web.keda.yaml"))
+    assert so["metadata"]["namespace"] == "staging"
+    assert so["metadata"]["annotations"][gitops.SYNC_WAVE] == "1"  # after the workloads, under Argo CD
+    if KUBECTL.exists():
+        git(repo, "switch", "-q", out.branch)
+        built = subprocess.run([str(KUBECTL), "kustomize", str(repo / "kubesage/staging")], check=True,
+                               capture_output=True, text=True).stdout
+        docs = list(yaml.safe_load_all(built))
+        assert {d["metadata"].get("namespace") for d in docs if d["kind"] != "Namespace"} == {"staging"}
+        assert "replicas" not in next(d for d in docs if d["kind"] == "Deployment" and d["metadata"]["name"] == "checkout-web")["spec"]
+
+
+def test_report_tells_how_to_hand_replicas_to_keda(result, tmp_path, gitops_repo):
+    repo, _ = gitops_repo
+    run = write_run(result, tmp_path / "runs/20260101-000000")
+    out = gitops.export(run, repo, path="kubesage/{namespace}", kustomize_base="../../base")
+    report = git(repo, "show", f"{out.branch}:kubesage/demo/REPORT.md")
+    assert "## Before merging: hand spec.replicas to KEDA" in report
+    replicas = {s.name: s.replicas for s in result.stats}
+    keda = [n.removesuffix(".keda.yaml") for n in out.files if n.endswith(".keda.yaml")]
+    for name in keda:
+        line = f"metadata: {{name: {name}, namespace: demo}}, spec: {{replicas: {replicas[name]}}}"
+        assert (line in report) == (replicas[name] > 1), name
+    commands = [l for l in report.splitlines() if l.startswith("{apiVersion")]
+    assert all(yaml.safe_load(c)["kind"] == "Deployment" for c in commands)
+
+
+def test_open_pr_goes_through_the_forge_api_when_a_token_is_set(result, tmp_path, gitops_repo, monkeypatch):
+    repo, _ = gitops_repo
+    calls = []
+    monkeypatch.setenv("KUBESAGE_GIT_TOKEN", "tok")
+    monkeypatch.setattr(gitops.forge, "from_env", lambda url, **kw: calls.append((url, kw)) or "https://forge/pr/7")
+    run = write_run(result, tmp_path / "runs/20260101-000000")
+    out = gitops.export(run, repo, kustomize_base="../../base", open_pr=True)
+    assert out.pr_url == "https://forge/pr/7" and out.pushed
+    url, kw = calls[0]
+    assert url.endswith("remote.git") and kw["head"] == out.branch and kw["base"] == "main"
+    assert kw["title"] == summary.title(result) and "hand spec.replicas" in kw["body"]

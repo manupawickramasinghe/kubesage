@@ -1,0 +1,25 @@
+{{- if and .Values.ui.enabled .Values.serviceMonitor.enabled }}
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ include "kubesage.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kubesage.labels" . | nindent 4 }}
+    {{- with .Values.serviceMonitor.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "kubesage.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: ui
+  endpoints:
+    - port: http
+      path: /metrics
+      interval: {{ .Values.serviceMonitor.interval }}
+      scrapeTimeout: {{ .Values.serviceMonitor.scrapeTimeout }}
+      authorization:
+        type: Bearer
+        credentials: {name: {{ include "kubesage.secretName" . }}, key: API_TOKEN}
+{{- end }}

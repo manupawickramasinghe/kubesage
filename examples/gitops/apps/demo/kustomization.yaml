@@ -1,0 +1,12 @@
+# The demo shop as YOUR app would sit in a GitOps repo: the base KubeSage's overlay patches.
+# Here it reuses deploy/k8s/demo; in your repo this directory holds your own manifests.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../../../deploy/k8s/demo
+patches:
+  # deploy/k8s/demo pins its pods to the demo cluster's labelled machines; the example runs on any node.
+  - target: {kind: Deployment}
+    patch: |-
+      - op: remove
+        path: /spec/template/spec/nodeSelector

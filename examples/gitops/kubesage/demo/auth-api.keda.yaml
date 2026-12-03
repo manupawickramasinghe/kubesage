@@ -1,0 +1,19 @@
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: auth-api
+  namespace: demo
+  labels:
+    app.kubernetes.io/managed-by: kubesage
+  annotations:
+    argocd.argoproj.io/sync-wave: '1'
+spec:
+  scaleTargetRef:
+    name: auth-api
+  minReplicaCount: 2
+  maxReplicaCount: 3
+  triggers:
+  - type: cpu
+    metricType: Utilization
+    metadata:
+      value: '75'

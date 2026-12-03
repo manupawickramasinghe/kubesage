@@ -1,0 +1,83 @@
+{{- if .Values.ui.enabled }}
+# The Control Center. In the cluster it observes and analyzes: runs go to the PVC, and Apply cannot write to the
+# cluster (the ServiceAccount is read-only). Merging the GitOps branch the analysis CronJob pushes is the apply.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "kubesage.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kubesage.labels" . | nindent 4 }}
+    app.kubernetes.io/component: ui
+spec:
+  replicas: {{ .Values.ui.replicas }}
+  {{- if .Values.ui.persistence.enabled }}
+  # A ReadWriteOnce volume can't be attached to the new pod on another node while the old one holds it.
+  strategy: {type: Recreate}
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- include "kubesage.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: ui
+  template:
+    metadata:
+      labels:
+        {{- include "kubesage.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: ui
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      serviceAccountName: {{ include "kubesage.serviceAccountName" . }}
+      # No service links: a Service named kubesage would otherwise inject KUBESAGE_PORT=tcp://... and friends.
+      enableServiceLinks: false
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      {{- with (include "kubesage.podExtras" . | trim) }}{{ . | nindent 6 }}{{ end }}
+      containers:
+        - name: kubesage
+          image: {{ include "kubesage.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: [serve, --host, 0.0.0.0, --port, "8600", --out-dir, /app/out]
+          ports:
+            - {name: http, containerPort: 8600, protocol: TCP}
+          env:
+            - name: KUBESAGE_API_TOKEN
+              valueFrom:
+                secretKeyRef: {name: {{ include "kubesage.secretName" . }}, key: API_TOKEN}
+            {{- include "kubesage.env" . | nindent 12 }}
+          {{- with .Values.extraEnvFrom }}
+          envFrom:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          readinessProbe:
+            httpGet: {path: /healthz, port: http}
+            initialDelaySeconds: 3
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            initialDelaySeconds: 20
+            periodSeconds: 30
+            failureThreshold: 4
+          resources:
+            {{- toYaml .Values.ui.resources | nindent 12 }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          volumeMounts:
+            - {name: runs, mountPath: /app/out}
+            {{- include "kubesage.volumeMounts" . | nindent 12 }}
+      volumes:
+        - name: runs
+          {{- if .Values.ui.persistence.enabled }}
+          persistentVolumeClaim:
+            claimName: {{ .Values.ui.persistence.existingClaim | default (printf "%s-runs" (include "kubesage.fullname" .)) }}
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
+        {{- include "kubesage.volumes" . | nindent 8 }}
+{{- end }}

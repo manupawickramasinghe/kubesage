@@ -10,13 +10,13 @@ API, so without this nothing could alert on a filling scratch volume. Series wri
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import threading
 import time
 
-import httpx
-
 from kubesage.apply import kubectl_base
+from kubesage.metrics.client import http_client
 
 NAMESPACES = ("lab", "demo")
 
@@ -77,11 +77,21 @@ def export_once(vm: str) -> int:
     pods = {ns: _get("-n", ns, "get", "pods", "-o", "json") for ns in NAMESPACES}
     body = lines(nodes, pods, summaries)
     if body:
-        httpx.post(f"{vm.rstrip('/')}/api/v1/import/prometheus", content="\n".join(body) + "\n", timeout=10).raise_for_status()
+        with http_client(vm, 10) as http:
+            http.post("/api/v1/import/prometheus", content="\n".join(body) + "\n").raise_for_status()
     return len(body)
 
 
-def start(vm: str, every: float = 15.0) -> threading.Thread:
+def enabled() -> bool:
+    """KUBESAGE_KUBESTATS=off turns the exporter off: in a cluster KubeSage only reads (it has no nodes/proxy
+    access, and the database may not accept writes), so the Helm chart switches it off."""
+    return os.environ.get("KUBESAGE_KUBESTATS", "on").strip().lower() not in {"0", "off", "false", "no"}
+
+
+def start(vm: str, every: float = 15.0) -> threading.Thread | None:
+    if not enabled():
+        return None
+
     def loop():
         while True:
             try:

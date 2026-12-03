@@ -1,0 +1,18 @@
+{{- if and .Values.ui.enabled .Values.ui.persistence.enabled (not .Values.ui.persistence.existingClaim) }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "kubesage.fullname" . }}-runs
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kubesage.labels" . | nindent 4 }}
+spec:
+  accessModes:
+    {{- toYaml .Values.ui.persistence.accessModes | nindent 4 }}
+  {{- with .Values.ui.persistence.storageClass }}
+  storageClassName: {{ . | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.ui.persistence.size }}
+{{- end }}

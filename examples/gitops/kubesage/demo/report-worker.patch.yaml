@@ -1,0 +1,18 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: report-worker
+  namespace: demo
+spec:
+  template:
+    spec:
+      containers:
+      - name: report-worker
+        resources:
+          requests:
+            cpu: 1975m
+            memory: 1416Mi
+          limits:
+            cpu: 2470m
+            memory: 1656Mi
+  replicas: null

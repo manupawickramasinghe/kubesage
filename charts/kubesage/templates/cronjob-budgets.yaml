@@ -1,0 +1,57 @@
+{{- if .Values.budgets.enabled }}
+# `kubesage budgets` exits 1 when a budget in costs.yaml is over: the Job fails, and so does any alert you
+# already have on failed Jobs (kube-state-metrics: kube_job_status_failed).
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ include "kubesage.fullname" . }}-budgets
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kubesage.labels" . | nindent 4 }}
+    app.kubernetes.io/component: budgets
+spec:
+  schedule: {{ .Values.budgets.schedule | quote }}
+  {{- with .Values.budgets.timeZone }}
+  timeZone: {{ . | quote }}
+  {{- end }}
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 600
+      ttlSecondsAfterFinished: 604800
+      template:
+        metadata:
+          labels:
+            {{- include "kubesage.selectorLabels" . | nindent 12 }}
+            app.kubernetes.io/component: budgets
+        spec:
+          restartPolicy: Never
+          serviceAccountName: {{ include "kubesage.serviceAccountName" . }}
+          # No service links: a Service named kubesage would otherwise inject KUBESAGE_PORT=tcp://... and friends.
+          enableServiceLinks: false
+          securityContext:
+            {{- toYaml .Values.podSecurityContext | nindent 12 }}
+          {{- with (include "kubesage.podExtras" . | trim) }}{{ . | nindent 10 }}{{ end }}
+          containers:
+            - name: budgets
+              image: {{ include "kubesage.image" . }}
+              imagePullPolicy: {{ .Values.image.pullPolicy }}
+              args: [budgets]
+              env:
+                {{- include "kubesage.env" . | nindent 16 }}
+              {{- with .Values.extraEnvFrom }}
+              envFrom:
+                {{- toYaml . | nindent 16 }}
+              {{- end }}
+              resources:
+                {{- toYaml .Values.budgets.resources | nindent 16 }}
+              securityContext:
+                {{- toYaml .Values.securityContext | nindent 16 }}
+              volumeMounts:
+                {{- include "kubesage.volumeMounts" . | nindent 16 }}
+          volumes:
+            {{- include "kubesage.volumes" . | nindent 12 }}
+{{- end }}

@@ -10,3 +10,9 @@ __pycache__/
 *.pyc
 .pytest_cache/
 demo/video/
+# Not needed at runtime: the demo video's pictures, tests, the chart and the GitOps examples.
+demo/
+tests/
+charts/
+examples/
+.github/

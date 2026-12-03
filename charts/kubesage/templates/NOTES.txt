@@ -1,0 +1,29 @@
+KubeSage {{ .Chart.AppVersion }} is installed in {{ .Release.Namespace }}: read-only, analyzing {{ if .Values.namespaces }}{{ join ", " .Values.namespaces }}{{ else }}every namespace but the shared ones{{ end }}.
+
+{{- if .Values.ui.enabled }}
+
+Control Center:
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "kubesage.fullname" . }} 8600:{{ .Values.ui.service.port }}
+  open http://127.0.0.1:8600 and paste the API token:
+  kubectl -n {{ .Release.Namespace }} get secret {{ include "kubesage.secretName" . }} -o jsonpath='{.data.API_TOKEN}' | base64 -d; echo
+{{- end }}
+
+Check the setup from inside the cluster (metrics reachable, series present, prices, model key):
+  kubectl -n {{ .Release.Namespace }} exec deploy/{{ include "kubesage.fullname" . }} -- kubesage doctor
+{{- if .Values.analysis.enabled }}
+
+Run the scheduled analysis now instead of waiting for "{{ .Values.analysis.schedule }}":
+  kubectl -n {{ .Release.Namespace }} create job --from=cronjob/{{ include "kubesage.fullname" . }}-analyze kubesage-analyze-now
+  kubectl -n {{ .Release.Namespace }} logs -f job/kubesage-analyze-now
+{{- if .Values.analysis.gitops.enabled }}
+Each run commits overlays under {{ .Values.analysis.gitops.path }} to a new branch of {{ .Values.analysis.gitops.repoUrl }}.
+Point Argo CD or Flux at them once, after the first merge: `kubesage bootstrap argocd|flux --help`.
+{{- else }}
+analysis.gitops.enabled is off: the job prints its report to the log and commits nothing.
+{{- end }}
+{{- end }}
+{{- if not .Values.secrets.modelApiKey }}{{ if not .Values.secrets.existingSecret }}
+
+No model key was given, so recommendations run in the labelled mock mode. Set secrets.modelApiKey (or
+MODEL_API_KEY in secrets.existingSecret) for live ones.
+{{- end }}{{ end }}

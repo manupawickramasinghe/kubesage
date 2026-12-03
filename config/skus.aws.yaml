@@ -1,0 +1,39 @@
+# AWS EC2 node catalog for real EKS (or self-managed) clusters: KUBESAGE_SKUS=aws.
+# On-demand Linux list prices in us-east-1, as AWS published them. Your region, Savings Plans, Reserved
+# Instances and Spot all change the numbers: copy this file into your KUBESAGE_CONFIG_DIR (`kubesage init
+# --cloud aws` does that) and edit the prices before quoting a saving to anyone.
+region: aws-us-east-1
+hours_per_month: 730
+pricing_reference: m6i.xlarge
+cpu_to_gib_cost_ratio: 7.5
+allocatable_cpu: 0.90
+allocatable_mem: 0.80
+min_nodes: 2
+
+# Used only when the metrics have no nodes (kube_node_info): the pool to price the cluster as.
+current_pool:
+  sku: m6i.xlarge
+  nodes: 3
+
+# EKS (and every cloud) sets this well-known label on its nodes; kube-state-metrics exports it only when
+# started with --metric-labels-allowlist=nodes=[node.kubernetes.io/instance-type] (or nodes=[*]).
+node_label: node.kubernetes.io/instance-type
+
+skus:
+  - {name: t3.medium,   family: burstable,         vcpu: 2, memory_gib: 4,  hourly_usd: 0.0416}
+  - {name: t3.large,    family: burstable,         vcpu: 2, memory_gib: 8,  hourly_usd: 0.0832}
+  - {name: t3.xlarge,   family: burstable,         vcpu: 4, memory_gib: 16, hourly_usd: 0.1664}
+  - {name: m6i.large,   family: general-purpose,   vcpu: 2, memory_gib: 8,  hourly_usd: 0.096}
+  - {name: m6i.xlarge,  family: general-purpose,   vcpu: 4, memory_gib: 16, hourly_usd: 0.192}
+  - {name: m6i.2xlarge, family: general-purpose,   vcpu: 8, memory_gib: 32, hourly_usd: 0.384}
+  - {name: c6i.large,   family: compute-optimised, vcpu: 2, memory_gib: 4,  hourly_usd: 0.085}
+  - {name: c6i.xlarge,  family: compute-optimised, vcpu: 4, memory_gib: 8,  hourly_usd: 0.17}
+  - {name: c6i.2xlarge, family: compute-optimised, vcpu: 8, memory_gib: 16, hourly_usd: 0.34}
+  - {name: r6i.large,   family: memory-optimised,  vcpu: 2, memory_gib: 16, hourly_usd: 0.126}
+  - {name: r6i.xlarge,  family: memory-optimised,  vcpu: 4, memory_gib: 32, hourly_usd: 0.252}
+  - {name: r6i.2xlarge, family: memory-optimised,  vcpu: 8, memory_gib: 64, hourly_usd: 0.504}
+  # Priced so existing nodes cost the right amount, but never proposed: Graviton (arm64) needs every image
+  # to be multi-arch, and the big sizes are for the agent team's node-pool edits.
+  - {name: m7g.xlarge,  family: general-purpose,   vcpu: 4, memory_gib: 16, hourly_usd: 0.1632, planner: false}
+  - {name: c7g.xlarge,  family: compute-optimised, vcpu: 4, memory_gib: 8,  hourly_usd: 0.145,  planner: false}
+  - {name: m6i.4xlarge, family: general-purpose,   vcpu: 16, memory_gib: 64, hourly_usd: 0.768, planner: false}

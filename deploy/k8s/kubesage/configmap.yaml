@@ -1,0 +1,17 @@
+# KUBESAGE_CONFIG_DIR for the Deployment and the CronJob. Put YOUR files here (in your fork or a kustomize
+# overlay): skus.yaml (prices), calendar.yaml (sales, working hours), costs.yaml (teams, budgets), models.yaml.
+# Catalogs you leave out (models*.yaml, skus*.yaml) come from the image; calendar.yaml and costs.yaml never do,
+# so an empty ConfigMap means "nothing declared" rather than the demo shop's sales and budgets.
+# Real cloud prices without copying a catalog: set KUBESAGE_SKUS=aws|gcp|azure in deployment.yaml/cronjob.yaml.
+# `kubesage init --cloud aws` writes starter files; see docs/configuration.md.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: kubesage-config
+  namespace: kubesage
+data: {}
+#  calendar.yaml: |
+#    prewarm_minutes: 15
+#    events:
+#      - {name: Black Friday, kind: sale, date: "2026-11-27", start_time: "00:00", end_time: "23:59",
+#         traffic_multiplier: 3, workloads: [shop/checkout]}

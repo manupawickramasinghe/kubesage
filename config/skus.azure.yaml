@@ -1,0 +1,32 @@
+# Azure VM node catalog for real AKS clusters: KUBESAGE_SKUS=azure.
+# Names are spelled as AKS labels its nodes (Standard_D4s_v5), so the node-pool migration's nodeSelector
+# matches real nodes. Pay-as-you-go Linux list prices in East US, the same figures as the demo catalog
+# (config/skus.yaml). Reservations, savings plans, Spot and other regions change the numbers: copy this file
+# into your KUBESAGE_CONFIG_DIR (`kubesage init --cloud azure` does that) and edit the prices.
+region: azure-eastus
+hours_per_month: 730
+pricing_reference: Standard_D4s_v5
+cpu_to_gib_cost_ratio: 7.5
+allocatable_cpu: 0.90
+allocatable_mem: 0.80
+min_nodes: 2
+
+current_pool:
+  sku: Standard_D4s_v5
+  nodes: 3
+
+# AKS sets this well-known label; kube-state-metrics exports it only when started with
+# --metric-labels-allowlist=nodes=[node.kubernetes.io/instance-type] (or nodes=[*]).
+node_label: node.kubernetes.io/instance-type
+
+skus:
+  - {name: Standard_B2s,    family: burstable,         vcpu: 2, memory_gib: 4,  hourly_usd: 0.0416}
+  - {name: Standard_B4ms,   family: burstable,         vcpu: 4, memory_gib: 16, hourly_usd: 0.166}
+  - {name: Standard_D2s_v5, family: general-purpose,   vcpu: 2, memory_gib: 8,  hourly_usd: 0.096}
+  - {name: Standard_D4s_v5, family: general-purpose,   vcpu: 4, memory_gib: 16, hourly_usd: 0.192}
+  - {name: Standard_D8s_v5, family: general-purpose,   vcpu: 8, memory_gib: 32, hourly_usd: 0.384}
+  - {name: Standard_E4s_v5, family: memory-optimised,  vcpu: 4, memory_gib: 32, hourly_usd: 0.252}
+  - {name: Standard_F4s_v2, family: compute-optimised, vcpu: 4, memory_gib: 8,  hourly_usd: 0.169}
+  - {name: Standard_F8s_v2, family: compute-optimised, vcpu: 8, memory_gib: 16, hourly_usd: 0.338}
+  - {name: Standard_E8s_v5, family: memory-optimised,  vcpu: 8, memory_gib: 64, hourly_usd: 0.504, planner: false}
+  - {name: Standard_F16s_v2, family: compute-optimised, vcpu: 16, memory_gib: 32, hourly_usd: 0.677, planner: false}

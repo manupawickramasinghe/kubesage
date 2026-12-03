@@ -10,6 +10,7 @@ import json
 import os
 import shutil
 import subprocess
+import tempfile
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
@@ -39,13 +40,46 @@ def latest_run(out_dir: str | Path = "out") -> Path:
     return runs[-1]
 
 
+SERVICE_ACCOUNT = Path("/var/run/secrets/kubernetes.io/serviceaccount")
+
+
+def in_cluster_kubeconfig(sa_dir: Path | None = None) -> Path | None:
+    """In a pod, a kubeconfig around the mounted ServiceAccount token; None anywhere else.
+
+    kubectl only reads kubeconfigs: without one it dials localhost:8080 even inside a pod. `tokenFile` is read
+    again as the kubelet rotates the projected token, so the file never holds a credential itself."""
+    sa_dir = sa_dir or SERVICE_ACCOUNT
+    host, port = os.environ.get("KUBERNETES_SERVICE_HOST"), os.environ.get("KUBERNETES_SERVICE_PORT")
+    if not (host and port and (sa_dir / "token").is_file()):
+        return None
+    path = Path(tempfile.gettempdir()) / f"kubesage-in-cluster-{os.getuid()}.kubeconfig"
+    if not path.exists():
+        server = f"https://[{host}]:{port}" if ":" in host else f"https://{host}:{port}"
+        namespace = (sa_dir / "namespace").read_text().strip() if (sa_dir / "namespace").is_file() else "default"
+        doc = {"apiVersion": "v1", "kind": "Config", "current-context": "in-cluster",
+               "clusters": [{"name": "in-cluster", "cluster": {"server": server,
+                                                              "certificate-authority": str(sa_dir / "ca.crt")}}],
+               "users": [{"name": "service-account", "user": {"tokenFile": str(sa_dir / "token")}}],
+               "contexts": [{"name": "in-cluster", "context": {"cluster": "in-cluster", "user": "service-account",
+                                                              "namespace": namespace}}]}
+        tmp = path.with_name(f".{path.name}.{os.getpid()}")
+        tmp.write_text(yaml.safe_dump(doc, sort_keys=False))
+        tmp.chmod(0o600)
+        tmp.replace(path)
+    return path
+
+
 def kubectl_base() -> list[str]:
-    """Prefer the repo's pinned kubectl and the local demo cluster's kubeconfig, unless overridden."""
+    """Prefer the repo's pinned kubectl and the local demo cluster's kubeconfig, unless overridden; in a pod
+    with neither, the pod's own ServiceAccount."""
     binary = os.environ.get("KUBECTL") or (str(REPO_BIN / "kubectl") if (REPO_BIN / "kubectl").exists() else None) \
         or shutil.which("kubectl") or "kubectl"
     cmd = [binary]
-    if "KUBECONFIG" not in os.environ and (REPO_BIN / "kubeconfig").exists():
-        cmd += ["--kubeconfig", str(REPO_BIN / "kubeconfig")]
+    if "KUBECONFIG" not in os.environ:
+        if (REPO_BIN / "kubeconfig").exists():
+            cmd += ["--kubeconfig", str(REPO_BIN / "kubeconfig")]
+        elif not (Path.home() / ".kube" / "config").exists() and (incluster := in_cluster_kubeconfig()):
+            cmd += ["--kubeconfig", str(incluster)]
     return cmd
 
 

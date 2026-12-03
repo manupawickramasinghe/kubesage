@@ -1,0 +1,21 @@
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: report-worker
+  namespace: demo
+  labels:
+    app.kubernetes.io/managed-by: kubesage
+  annotations:
+    argocd.argoproj.io/sync-wave: '1'
+spec:
+  scaleTargetRef:
+    name: report-worker
+  minReplicaCount: 0
+  maxReplicaCount: 1
+  triggers:
+  - type: cron
+    metadata:
+      timezone: Asia/Colombo
+      start: 50 1 * * *
+      end: 0 3 * * *
+      desiredReplicas: '1'

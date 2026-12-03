@@ -13,7 +13,8 @@ It spends as little as possible on its own LLM calls, and shows every cent.
 | document | read it for |
 |---|---|
 | [getting-started.md](getting-started.md) | **Running it yourself:** no-key demo, your API key (any OpenAI-compatible provider), or your own cluster — in that order |
-| [in-cluster.md](in-cluster.md) | Running KubeSage in the cluster as a container, with Flux applying merged changes |
+| [gitops.md](gitops.md) | **In the cluster with Argo CD or Flux:** installing KubeSage (Helm chart), the overlays and pull requests it makes, the replica hand-over, and the live verification |
+| [in-cluster.md](in-cluster.md) | What runs where when KubeSage runs in the cluster, read-only, and the chart's settings |
 | [ui-guide.md](ui-guide.md) | **Start here.** What every part of the Control Center means, and the 3-step demo |
 | [agents.md](agents.md) | The agent team (sub-agents → Thinker → Executor), the live test cases, alerts, the RAM ring and tmux view, PRs |
 | [cluster.md](cluster.md) | The real cluster: 8600G desktop + 3500U laptop, networking, setup, what was installed |
@@ -24,7 +25,7 @@ It spends as little as possible on its own LLM calls, and shows every cent.
 | [operations.md](operations.md) | Runbook: start, after a reboot, demo-day checklist, fixes |
 | [cleanup.md](cleanup.md) | Tearing it all down: what `scripts/cleanup.sh` removes on each machine, and how to check |
 | [api.md](api.md) | The web server's HTTP API and `report.json` |
-| [configuration.md](configuration.md) | Model profiles, SKU catalog, environment variables, secrets |
+| [configuration.md](configuration.md) | Config directories, model and price profiles (AWS, GCP, Azure), environment variables, metrics authentication, secrets |
 | [testing.md](testing.md) | The test suite and the manual checks, with the last verified results |
 | [ui-review.md](ui-review.md) | UI/UX changes, advanced controls and the live verification results |
 | [REVIEW_REPORT.md](REVIEW_REPORT.md) | **Updated 29 October:** merged-main and pending-stack review, 124/141 tests, 22/37 browser scenarios, live evidence and remaining findings |

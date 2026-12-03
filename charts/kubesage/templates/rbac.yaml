@@ -1,0 +1,47 @@
+{{- if .Values.rbac.create }}
+# Read-only by design: the pod may look, never touch. Changes reach the cluster as Git commits that Argo CD or
+# Flux applies after a human merges them.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "kubesage.fullname" . }}-readonly
+  labels:
+    {{- include "kubesage.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: [pods, nodes, services, namespaces, events, persistentvolumeclaims]
+    verbs: [get, list, watch]
+  - apiGroups: [apps]
+    resources: [deployments, replicasets, statefulsets, daemonsets]
+    verbs: [get, list, watch]
+  - apiGroups: [batch]
+    resources: [jobs, cronjobs]
+    verbs: [get, list, watch]
+  - apiGroups: [autoscaling]
+    resources: [horizontalpodautoscalers]
+    verbs: [get, list, watch]
+  - apiGroups: [keda.sh]
+    resources: [scaledobjects]
+    verbs: [get, list, watch]
+  - apiGroups: [metrics.k8s.io]
+    resources: [pods, nodes]
+    verbs: [get, list]
+  - apiGroups: [apiextensions.k8s.io]
+    resources: [customresourcedefinitions]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "kubesage.fullname" . }}-readonly
+  labels:
+    {{- include "kubesage.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "kubesage.fullname" . }}-readonly
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "kubesage.serviceAccountName" . }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}

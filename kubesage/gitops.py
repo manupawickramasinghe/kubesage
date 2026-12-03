@@ -1,20 +1,30 @@
-"""`kubesage gitops`: commit a run to a GitOps repo as a kustomize overlay on a new branch, optionally push it
-and open a pull request. The repo is left on the branch it was on."""
+"""`kubesage gitops`: commit a run to a GitOps repo as kustomize overlays on a new branch, optionally push it
+and open a pull request. The repo is left on the branch it was on.
+
+The overlays work the same under Argo CD, Flux or a plain `kubectl apply -k`:
+- one overlay per namespace; `path` and `kustomize_base` may say `{namespace}`, which a run over several
+  namespaces needs (kubesage/{namespace} over ../../apps/{namespace}, say);
+- a ScaledObject's workload stops pinning spec.replicas, so the controller and KEDA's HPA don't fight;
+- ScaledObjects carry an Argo CD sync wave after the workloads they scale, the order `kubesage apply` uses.
+  Flux and kustomize ignore the annotation."""
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
 import yaml
 
-from kubesage import summary
+from kubesage import forge, summary
 from kubesage.pipeline import AnalysisResult
 from kubesage.recommend.render import workload_patch
 
 MANAGED_SUFFIXES = (".patch.yaml", ".migrate.yaml", ".keda.yaml", ".timed.yaml")
 MANAGED_FILES = ("kustomization.yaml", "REPORT.md")
+SYNC_WAVE = "argocd.argoproj.io/sync-wave"
+DEFAULT_PATH = "kubesage/{namespace}"
 
 
 class GitOpsError(RuntimeError):
@@ -50,9 +60,33 @@ def _git(repo: Path, *args: str) -> str:
     return proc.stdout.strip()
 
 
-def overlay(run_dir: Path, kustomize_base: str) -> dict[str, str]:
-    """The overlay's files: the run's patches and ScaledObjects plus a kustomization.yaml over `kustomize_base`."""
-    files = {f.name: f.read_text() for f in sorted((run_dir / "manifests").iterdir()) if f.name.endswith(MANAGED_SUFFIXES)}
+def expand(template: str, namespace: str) -> str:
+    """`kubesage/{namespace}` -> `kubesage/demo`. Only that one placeholder exists."""
+    try:
+        return template.format(namespace=namespace)
+    except (KeyError, IndexError, ValueError) as exc:
+        raise GitOpsError(f"{template!r}: the only placeholder is {{namespace}}") from exc
+
+
+def _namespace_of(text: str) -> str:
+    return ((yaml.safe_load(text) or {}).get("metadata") or {}).get("namespace", "")
+
+
+def overlay(run_dir: Path, kustomize_base: str, namespace: str | None = None) -> dict[str, str]:
+    """The overlay's files: the run's patches and ScaledObjects plus a kustomization.yaml over `kustomize_base`.
+    With `namespace`, only that namespace's files, without the `<namespace>.` prefix a run over several
+    namespaces gives its file names."""
+    files = {}
+    for f in sorted((run_dir / "manifests").iterdir()):
+        if not f.name.endswith(MANAGED_SUFFIXES):
+            continue
+        text = f.read_text()
+        if namespace is not None:
+            if _namespace_of(text) != namespace:
+                continue
+            files[f.name.removeprefix(f"{namespace}.")] = text
+        else:
+            files[f.name] = text
     # Once a ScaledObject owns the replica count, Git must stop pinning spec.replicas, or the GitOps controller
     # and the HPA fight over it. In a strategic-merge patch, null deletes the field.
     for keda in [n for n in files if n.endswith(".keda.yaml")]:
@@ -63,6 +97,9 @@ def overlay(run_dir: Path, kustomize_base: str) -> dict[str, str]:
                else workload_patch(target.get("kind", "Deployment"), namespace, target["name"], {}))
         doc["spec"]["replicas"] = None
         files[patch] = yaml.safe_dump(doc, sort_keys=False)
+        # Argo CD applies lower waves first: the workload's new requests land before its autoscaler.
+        so.setdefault("metadata", {}).setdefault("annotations", {})[SYNC_WAVE] = "1"
+        files[keda] = yaml.safe_dump(so, sort_keys=False)
     kustomization = {
         "apiVersion": "kustomize.config.k8s.io/v1beta1", "kind": "Kustomization",
         "resources": [kustomize_base, *sorted(n for n in files if n.endswith((".keda.yaml", ".timed.yaml")))],
@@ -73,46 +110,95 @@ def overlay(run_dir: Path, kustomize_base: str) -> dict[str, str]:
     return files
 
 
-def export(run_dir: Path, repo: Path, *, path: str, kustomize_base: str, branch: str | None = None,
+def _open_pr(repo: Path, remote: str, *, branch: str, base_branch: str, title: str, body: str) -> str:
+    """Through the forge's API when KUBESAGE_GIT_TOKEN is set or gh is missing (the in-cluster job, GitLab,
+    Gitea/Forgejo); through `gh` otherwise, which uses the person's own GitHub login."""
+    if os.environ.get("KUBESAGE_GIT_TOKEN", "").strip() or not shutil.which("gh"):
+        try:
+            return forge.from_env(_git(repo, "remote", "get-url", remote), head=branch, base=base_branch,
+                                  title=title, body=body)
+        except forge.ForgeError as exc:
+            raise GitOpsError(f"branch {branch} pushed, but opening the pull request failed: {exc}") from exc
+    proc = _run(["gh", "pr", "create", "--base", base_branch, "--head", branch, "--title", title, "--body", body],
+                cwd=repo)
+    if proc.returncode:
+        raise GitOpsError(f"branch {branch} pushed, but gh pr create failed: {proc.stderr.strip()}")
+    return proc.stdout.strip().splitlines()[-1]
+
+
+def handover(report: AnalysisResult, overlays: dict[str, dict[str, str]]) -> str:
+    """REPORT.md section for workloads that move from a replica count in Git to a ScaledObject.
+
+    Argo CD (with ServerSideApply=true) and Flux apply server-side. When the overlay stops setting
+    spec.replicas, the controller gives up the field; as its only owner it is then removed, and Kubernetes
+    resets it to 1 until the HPA scales back up. Applying the current count once under another field manager
+    keeps it: the documented way to hand a field to an autoscaler."""
+    replicas = {(s.namespace, s.name): (s.kind, s.replicas) for s in report.stats}
+    rows = []
+    for namespace, files in overlays.items():
+        for name in sorted(n for n in files if n.endswith(".keda.yaml")):
+            target = (yaml.safe_load(files[name]).get("spec") or {}).get("scaleTargetRef") or {}
+            kind, count = replicas.get((namespace, target.get("name", "")), (target.get("kind", "Deployment"), None))
+            if count and count > 1:  # a reset to 1 changes nothing for a workload that runs one pod
+                rows.append((namespace, target.get("kind", kind) or "Deployment", target.get("name", ""), count))
+    if not rows:
+        return ""
+    lines = ["", "## Before merging: hand spec.replicas to KEDA", "",
+             "These workloads move from a replica count in Git to a ScaledObject. Argo CD (with `ServerSideApply=true`) "
+             "and Flux apply server-side, so when Git stops setting `spec.replicas` Kubernetes would reset it to 1 "
+             "until KEDA's HPA scales back up. Run this once before merging to keep today's count:", "", "```bash"]
+    for namespace, kind, name, count in rows:
+        api = "apps/v1"
+        lines += [f"kubectl apply --server-side --field-manager=kubesage-handover --validate=false -f - <<'EOF'",
+                  f"{{apiVersion: {api}, kind: {kind}, metadata: {{name: {name}, namespace: {namespace}}}, "
+                  f"spec: {{replicas: {count}}}}}", "EOF"]
+    lines += ["```", "", "`kubesage apply` patches the cluster directly and needs none of this."]
+    return "\n".join(lines) + "\n"
+
+
+def export(run_dir: Path, repo: Path, *, path: str = DEFAULT_PATH, kustomize_base: str, branch: str | None = None,
            base_branch: str | None = None, remote: str = "origin", push: bool = False,
            open_pr: bool = False) -> Exported:
     repo = Path(repo).resolve()
     report = AnalysisResult.model_validate_json((run_dir / "report.json").read_text())
-    if len(report.namespaces) > 1:
+    namespaces = report.namespaces or [report.namespace]
+    if len(namespaces) > 1 and "{namespace}" not in path:
         # An overlay patches one kustomize base, and a base holds one namespace's workloads.
-        raise GitOpsError(f"run {run_dir.name} covers {len(report.namespaces)} namespaces ({', '.join(report.namespaces)}); "
-                          "a GitOps overlay holds one. Analyze each namespace on its own to export it.")
+        raise GitOpsError(f"run {run_dir.name} covers {len(namespaces)} namespaces ({', '.join(namespaces)}); "
+                          f"an overlay holds one, so --path must contain {{namespace}} (e.g. {DEFAULT_PATH}), and "
+                          "--kustomize-base too unless every namespace shares one base")
     if _git(repo, "status", "--porcelain"):
         raise GitOpsError(f"{repo} has uncommitted changes; commit or stash them first")
     original = _git(repo, "rev-parse", "--abbrev-ref", "HEAD")
     base_branch = base_branch or original
     branch = branch or f"kubesage/rightsize-{run_dir.name}"
-    files = overlay(run_dir, kustomize_base)
-    files["REPORT.md"] = body = summary.markdown(report)
+    several = len(namespaces) > 1
+    overlays = {ns: overlay(run_dir, expand(kustomize_base, ns), ns if several else None) for ns in namespaces}
+    body = summary.markdown(report) + handover(report, overlays)
     title = summary.title(report)
+    paths = {ns: expand(path, ns) for ns in namespaces}
 
     _git(repo, "switch", "-c", branch, base_branch)
     try:
-        target = repo / path
-        target.mkdir(parents=True, exist_ok=True)
-        for old in target.iterdir():  # the overlay directory belongs to KubeSage; drop the previous run's files
-            if old.name.endswith(MANAGED_SUFFIXES) or old.name in MANAGED_FILES:
-                old.unlink()
-        for name, text in files.items():
-            (target / name).write_text(text)
-        _git(repo, "add", "-A", "--", path)
-        _git(repo, "commit", "-m", title, "-m", f"Generated by KubeSage from run {run_dir.name}; see {path}/REPORT.md.")
+        written: list[str] = []
+        for ns, files in overlays.items():
+            target = repo / paths[ns]
+            target.mkdir(parents=True, exist_ok=True)
+            for old in target.iterdir():  # the overlay directory belongs to KubeSage; drop the previous run's files
+                if old.name.endswith(MANAGED_SUFFIXES) or old.name in MANAGED_FILES:
+                    old.unlink()
+            for name, text in {**files, "REPORT.md": body}.items():
+                (target / name).write_text(text)
+                written.append(f"{paths[ns]}/{name}" if several else name)
+            _git(repo, "add", "-A", "--", paths[ns])
+        where = ", ".join(f"{p}/REPORT.md" for p in paths.values())
+        _git(repo, "commit", "-m", title, "-m", f"Generated by KubeSage from run {run_dir.name}; see {where}.")
         commit = _git(repo, "rev-parse", "HEAD")
         if push or open_pr:
             _git(repo, "push", "-u", remote, branch)
     finally:
         _git(repo, "switch", original)
+    files = written
 
-    pr_url = None
-    if open_pr:
-        proc = _run(["gh", "pr", "create", "--base", base_branch, "--head", branch, "--title", title, "--body", body],
-                    cwd=repo)
-        if proc.returncode:
-            raise GitOpsError(f"branch {branch} pushed, but gh pr create failed: {proc.stderr.strip()}")
-        pr_url = proc.stdout.strip().splitlines()[-1]
+    pr_url = _open_pr(repo, remote, branch=branch, base_branch=base_branch, title=title, body=body) if open_pr else None
     return Exported(branch=branch, commit=commit, files=sorted(files), pushed=push or open_pr, pr_url=pr_url)
