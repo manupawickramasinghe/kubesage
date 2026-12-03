@@ -273,7 +273,6 @@ def workload_of(namespace: str, pod: str, raw: RawCosts) -> tuple[str, str]:
 def _price_nodes(raw: RawCosts, catalog: SkuCatalog, observed: np.ndarray):
     """Per-day node cost split into CPU and RAM, the capacity behind it, and one NodeLine per node."""
     core_h, gib_h = catalog.unit_prices()
-    by_name = {s.name.lower(): s for s in catalog.skus}
     priced: list[tuple[Node, str, str, float, float, float]] = []  # node, sku label, priced_by, hourly, vcpu, mem
     notes: list[str] = []
     nodes = raw.nodes
@@ -287,7 +286,7 @@ def _price_nodes(raw: RawCosts, catalog: SkuCatalog, observed: np.ndarray):
     else:
         source = "label"
     for node in nodes:
-        sku = by_name.get((node.sku or "").lower().removeprefix("standard_"))
+        sku = catalog.find(node.sku)
         if sku is not None:
             priced.append((node, sku.name, source, sku.hourly_usd, float(sku.vcpu), float(sku.memory_gib)))
             continue

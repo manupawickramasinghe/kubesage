@@ -1,0 +1,38 @@
+# Google Compute Engine node catalog for real GKE Standard clusters: KUBESAGE_SKUS=gcp.
+# On-demand list prices in us-central1, as Google published them. Committed-use and sustained-use discounts,
+# Spot VMs and other regions change the numbers: copy this file into your KUBESAGE_CONFIG_DIR (`kubesage init
+# --cloud gcp` does that) and edit the prices before quoting a saving to anyone.
+# GKE Autopilot bills pods, not nodes: this catalog does not describe it.
+region: gcp-us-central1
+hours_per_month: 730
+pricing_reference: n2-standard-4
+cpu_to_gib_cost_ratio: 7.5
+allocatable_cpu: 0.90
+allocatable_mem: 0.80
+min_nodes: 2
+
+current_pool:
+  sku: e2-standard-4
+  nodes: 3
+
+# GKE sets this well-known label; kube-state-metrics exports it only when started with
+# --metric-labels-allowlist=nodes=[node.kubernetes.io/instance-type] (or nodes=[*]).
+node_label: node.kubernetes.io/instance-type
+
+skus:
+  - {name: e2-medium,      family: burstable,         vcpu: 2, memory_gib: 4,  hourly_usd: 0.033503}
+  - {name: e2-standard-2,  family: general-purpose,   vcpu: 2, memory_gib: 8,  hourly_usd: 0.067006}
+  - {name: e2-standard-4,  family: general-purpose,   vcpu: 4, memory_gib: 16, hourly_usd: 0.134012}
+  - {name: e2-standard-8,  family: general-purpose,   vcpu: 8, memory_gib: 32, hourly_usd: 0.268024}
+  - {name: n2-standard-2,  family: general-purpose,   vcpu: 2, memory_gib: 8,  hourly_usd: 0.097118}
+  - {name: n2-standard-4,  family: general-purpose,   vcpu: 4, memory_gib: 16, hourly_usd: 0.194236}
+  - {name: n2-standard-8,  family: general-purpose,   vcpu: 8, memory_gib: 32, hourly_usd: 0.388472}
+  - {name: n2-highcpu-4,   family: compute-optimised, vcpu: 4, memory_gib: 4,  hourly_usd: 0.143416}
+  - {name: n2-highcpu-8,   family: compute-optimised, vcpu: 8, memory_gib: 8,  hourly_usd: 0.286832}
+  - {name: c2-standard-4,  family: compute-optimised, vcpu: 4, memory_gib: 16, hourly_usd: 0.2088}
+  - {name: c2-standard-8,  family: compute-optimised, vcpu: 8, memory_gib: 32, hourly_usd: 0.4176}
+  - {name: n2-highmem-2,   family: memory-optimised,  vcpu: 2, memory_gib: 16, hourly_usd: 0.131014}
+  - {name: n2-highmem-4,   family: memory-optimised,  vcpu: 4, memory_gib: 32, hourly_usd: 0.262028}
+  - {name: n2-highmem-8,   family: memory-optimised,  vcpu: 8, memory_gib: 64, hourly_usd: 0.524056}
+  # Priced so existing nodes cost the right amount, but never proposed by the planner.
+  - {name: n2-standard-16, family: general-purpose,   vcpu: 16, memory_gib: 64, hourly_usd: 0.776944, planner: false}

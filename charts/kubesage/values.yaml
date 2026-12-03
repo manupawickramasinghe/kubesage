@@ -1,0 +1,214 @@
+# KubeSage Helm chart. Every key is optional: `helm install kubesage charts/kubesage -n kubesage --create-namespace`
+# gives a read-only Control Center plus a weekly analysis job against the Prometheus Operator's default service.
+# `kubesage init --helm-values` writes a values file for your cloud, timezone, metrics and namespaces.
+
+image:
+  repository: ghcr.io/manupawickramasinghe/kubesage
+  # Defaults to the chart's appVersion. `main` follows the main branch.
+  tag: ""
+  # Pin an exact build: sha256:... (wins over the tag).
+  digest: ""
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+nameOverride: ""
+fullnameOverride: ""
+
+# ── What KubeSage reads ──────────────────────────────────────────────────────────────────────────────────
+metrics:
+  # Prometheus-compatible query URL: Prometheus, VictoriaMetrics, Thanos Query, Mimir (…/prometheus),
+  # Grafana Cloud. `prometheus-operated` is the service the Prometheus Operator (kube-prometheus-stack)
+  # creates in the namespace of each Prometheus.
+  url: http://prometheus-operated.monitoring.svc:9090
+  auth:
+    # A bearer token, kept in the chart's Secret (or under PROM_BEARER_TOKEN in secrets.existingSecret).
+    bearerToken: ""
+    # Or a token file in the pod, re-read on every query, e.g. the ServiceAccount's own token for OpenShift's
+    # thanos-querier: /var/run/secrets/kubernetes.io/serviceaccount/token
+    bearerTokenFile: ""
+    # Or basic auth; the password is kept in the Secret (PROM_BASIC_AUTH_PASSWORD).
+    basicAuth:
+      username: ""
+      password: ""
+  # Extra request headers, e.g. {X-Scope-OrgID: team-a} for a Mimir/Cortex tenant.
+  headers: {}
+  tls:
+    # A Secret with ca.crt (and tls.crt/tls.key when clientCert is true), mounted at /etc/kubesage/prom-tls.
+    secretName: ""
+    clientCert: false
+    insecureSkipVerify: false
+
+# Timezone of your users: daily peaks, working hours and the KEDA cron windows are computed in it.
+timezone: UTC
+# Namespaces to right-size. Empty: every namespace except config `shared_namespaces` (kube-system by default).
+namespaces: []
+# Days of history to read.
+historyDays: 30
+
+# ── Prices, models and your own config files ─────────────────────────────────────────────────────────────
+# Machine catalog: aws | gcp | azure (real list prices, keyed by node.kubernetes.io/instance-type), or "" for
+# the demo catalog. Your own skus.yaml under config.files wins over any profile.
+skusProfile: ""
+# Model profile: "" is Meta Muse (config/models.yaml), "cerebras", or a models.<name>.yaml you add below.
+modelsProfile: ""
+# auto: call the model when its API key is set, otherwise the labelled mock mode. mock | live force it.
+mode: auto
+
+config:
+  # Files mounted as KUBESAGE_CONFIG_DIR. Catalogs you leave out (models*.yaml, skus*.yaml) come from the image;
+  # calendar.yaml and costs.yaml never do, so the demo shop's sales and budgets stay out of your cluster.
+  # Example:
+  #   calendar.yaml: |
+  #     prewarm_minutes: 15
+  #     events:
+  #       - {name: Black Friday, kind: sale, date: "2026-11-27", start_time: "00:00", end_time: "23:59",
+  #          traffic_multiplier: 3, workloads: [shop/checkout]}
+  #   costs.yaml: |
+  #     team_label: team
+  #     shared_namespaces: [kube-system, monitoring]
+  #     budgets: [{scope: cluster, monthly_usd: 5000}]
+  files: {}
+
+# ── Secrets ──────────────────────────────────────────────────────────────────────────────────────────────
+secrets:
+  # Create a Secret from the values below. With Argo CD, prefer create: false plus an existingSecret managed
+  # by Sealed Secrets, External Secrets or SOPS: Argo CD renders charts without cluster access, so a generated
+  # API token would change on every refresh.
+  create: true
+  # Use this Secret instead. Keys: API_TOKEN (required), MODEL_API_KEY, PROM_BEARER_TOKEN,
+  # PROM_BASIC_AUTH_PASSWORD, GIT_TOKEN (all optional).
+  existingSecret: ""
+  # Gates every /api/* route and /metrics. Empty: generated once, then kept across upgrades.
+  apiToken: ""
+  # The LLM key. Empty: mock mode (deterministic, free, labelled).
+  modelApiKey: ""
+  # The variable your model profile reads the key from (CEREBRAS_API_KEY for the cerebras profile).
+  modelApiKeyEnv: MODEL_API_KEY
+
+# ── The Control Center (web UI) ──────────────────────────────────────────────────────────────────────────
+ui:
+  enabled: true
+  replicas: 1
+  resources:
+    requests: {cpu: 100m, memory: 256Mi}
+    limits: {cpu: "1", memory: 768Mi}
+  # The in-memory log ring the terminal views read, in MiB.
+  ringSizeMb: 32
+  service:
+    type: ClusterIP
+    port: 8600
+    annotations: {}
+  ingress:
+    enabled: false
+    className: ""
+    annotations: {}
+    hosts:
+      - host: kubesage.example.com
+        paths:
+          - {path: /, pathType: Prefix}
+    tls: []
+  # Analysis runs (report.json + manifests). Off: runs live until the pod restarts.
+  persistence:
+    enabled: true
+    size: 1Gi
+    storageClass: ""
+    accessModes: [ReadWriteOnce]
+    existingClaim: ""
+
+# ── Scheduled right-sizing ───────────────────────────────────────────────────────────────────────────────
+analysis:
+  enabled: true
+  schedule: "15 6 * * 1"  # Mondays 06:15
+  # IANA zone for the schedule (Kubernetes 1.27+). Empty: the controller manager's zone, usually UTC.
+  timeZone: ""
+  suspend: false
+  activeDeadlineSeconds: 1800
+  ttlSecondsAfterFinished: 604800
+  resources:
+    requests: {cpu: 250m, memory: 512Mi}
+    limits: {cpu: "1", memory: 1Gi}
+  # Commit every run to your GitOps repo as kustomize overlays on a new branch. Off: the job analyzes and
+  # prints the report to its log.
+  gitops:
+    enabled: false
+    # ssh (git@github.com:you/gitops.git), https, or anything git can clone.
+    repoUrl: ""
+    # Branch to start from and open the PR against. Empty: the repo's default branch.
+    baseBranch: ""
+    # Overlay directory per namespace, and the base it patches relative to that directory.
+    path: kubesage/{namespace}
+    kustomizeBase: ../../apps/{namespace}
+    # Open a pull/merge request for the branch (GitHub, GitLab, Gitea/Forgejo; needs auth.tokenSecret).
+    openPr: false
+    # github | gitlab | gitea. Empty: guessed from the repo URL's host.
+    provider: ""
+    # API base for a self-hosted forge, e.g. https://git.example.com/api/v1 (gitea) or …/api/v4 (gitlab).
+    apiUrl: ""
+    auth:
+      # Secret with ssh-privatekey (a deploy key with write access), and optionally known_hosts.
+      sshKeySecret: ""
+      # Secret with token: HTTPS pushes and opening pull requests.
+      tokenSecret: ""
+      tokenKey: token
+      # User name sent with the token (GitHub accepts any; GitLab wants oauth2 for OAuth tokens).
+      username: x-access-token
+    author:
+      name: KubeSage
+      email: kubesage@localhost
+
+# Daily budget check: the Job fails when a budget in costs.yaml is over, so your Job-failure alert fires.
+budgets:
+  enabled: false
+  schedule: "0 7 * * *"
+  timeZone: ""
+  resources:
+    requests: {cpu: 50m, memory: 192Mi}
+    limits: {cpu: 500m, memory: 512Mi}
+
+# ── Cluster access ───────────────────────────────────────────────────────────────────────────────────────
+serviceAccount:
+  create: true
+  name: ""
+  # IRSA / Workload Identity annotations, e.g. for Amazon or Google Managed Prometheus behind a proxy.
+  annotations: {}
+rbac:
+  # A read-only ClusterRole (get/list/watch). KubeSage never writes to the cluster API from here: changes
+  # reach the cluster as Git commits that Argo CD or Flux applies after a human merges them.
+  create: true
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  fsGroup: 10001
+  seccompProfile: {type: RuntimeDefault}
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities: {drop: [ALL]}
+
+podAnnotations: {}
+podLabels: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}
+priorityClassName: ""
+
+# Added to every KubeSage container.
+extraEnv: []
+extraEnvFrom: []
+extraVolumes: []
+extraVolumeMounts: []
+
+# Prometheus Operator scrape of /metrics (cost and budget series). Uses the API token from the Secret.
+serviceMonitor:
+  enabled: false
+  interval: 5m
+  scrapeTimeout: 60s
+  labels: {}
+
+networkPolicy:
+  enabled: false
+  # Who may reach the UI; empty allows pods in the release namespace only.
+  ingressFrom: []
+  #  - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: ingress-nginx}}

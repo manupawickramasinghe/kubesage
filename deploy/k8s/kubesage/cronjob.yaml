@@ -1,5 +1,5 @@
 # Scheduled analysis: runs before the working week, commits a right-sizing branch.
-# Flux applies it only after a human merges — see docs/in-cluster.md.
+# Argo CD or Flux applies it only after a human merges — see docs/in-cluster.md and docs/gitops.md.
 apiVersion: batch/v1
 kind: CronJob
 metadata:
@@ -36,12 +36,16 @@ spec:
               env:
                 - name: MODEL_API_KEY
                   valueFrom:
-                    secretKeyRef: {name: kubesage-secrets, key: MODEL_API_KEY}
+                    secretKeyRef: {name: kubesage-secrets, key: MODEL_API_KEY, optional: true}
                 - {name: KUBESAGE_VM_URL, value: "http://victoriametrics.kubesage-metrics.svc:8428"}  # EDIT
                 - {name: KUBESAGE_TZ, value: "Asia/Colombo"}  # EDIT
-                - {name: KUBESAGE_TARGET_NAMESPACE, value: "demo"}  # EDIT: namespace to analyze
+                - {name: KUBESAGE_NAMESPACE, value: "demo"}  # EDIT: namespaces to analyze, comma-separated, or *
+                - {name: KUBESAGE_CONFIG_DIR, value: /etc/kubesage/config}
+                - {name: KUBESAGE_RING, value: /tmp/kubesage-ring}
+                - {name: KUBESAGE_RING_MB, value: "16"}
                 - {name: KUBESAGE_GITOPS_REPO_URL, value: "git@github.com:YOU/YOUR-GITOPS-REPO.git"}  # EDIT
-                - {name: KUBESAGE_KUSTOMIZE_BASE, value: "../base"}  # EDIT: overlay base in that repo
+                - {name: KUBESAGE_GITOPS_PATH, value: "kubesage/{namespace}"}  # EDIT: overlay directory per namespace
+                - {name: KUBESAGE_KUSTOMIZE_BASE, value: "../../apps/{namespace}"}  # EDIT: base, relative to it
               resources:
                 requests: {cpu: 250m, memory: 512Mi}
                 limits: {cpu: "1", memory: 1Gi}
@@ -51,11 +55,14 @@ spec:
                 capabilities: {drop: [ALL]}
               volumeMounts:
                 - {name: git-key, mountPath: /secrets/git, readOnly: true}
+                - {name: config, mountPath: /etc/kubesage/config, readOnly: true}
                 - {name: tmp, mountPath: /tmp}
                 - {name: home, mountPath: /home/kubesage}
           volumes:
             - name: git-key
               secret: {secretName: kubesage-git-key, defaultMode: 0440}  # octal, as Kubernetes reads it
+            - name: config
+              configMap: {name: kubesage-config}
             - name: tmp
               emptyDir: {}
             - name: home

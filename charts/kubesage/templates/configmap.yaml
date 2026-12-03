@@ -1,0 +1,21 @@
+# KUBESAGE_CONFIG_DIR. Always mounted, even empty: then calendar.yaml and costs.yaml are absent ("nothing
+# declared") instead of the demo shop's, and the catalogs come from the image.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "kubesage.fullname" . }}-config
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kubesage.labels" . | nindent 4 }}
+{{- with .Values.config.files }}
+data:
+  {{- range $name, $text := . }}
+  {{- if not (regexMatch "^[a-z0-9][a-z0-9._-]*\\.yaml$" $name) }}
+  {{- fail (printf "config.files: %q is not a config file name like calendar.yaml" $name) }}
+  {{- end }}
+  {{ $name }}: |
+    {{- $text | nindent 4 }}
+  {{- end }}
+{{- else }}
+data: {}
+{{- end }}

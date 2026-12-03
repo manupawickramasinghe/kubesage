@@ -1,0 +1,53 @@
+# Every optional feature on at once.
+image: {tag: main}
+namespaces: [shop, api]
+timezone: Europe/London
+skusProfile: aws
+modelsProfile: cerebras
+metrics:
+  url: https://mimir.example.com/prometheus
+  auth:
+    basicAuth: {username: kubesage, password: s3cret}
+  headers: {X-Scope-OrgID: team-a, X-Extra: "1"}
+  tls: {secretName: prom-tls, clientCert: true}
+config:
+  files:
+    calendar.yaml: |
+      prewarm_minutes: 15
+      events:
+        - {name: Black Friday, kind: sale, date: "2026-11-27", start_time: "00:00", end_time: "23:59",
+           traffic_multiplier: 3, workloads: [shop/checkout]}
+    costs.yaml: |
+      team_label: team
+      budgets: [{scope: cluster, monthly_usd: 5000}]
+secrets:
+  apiToken: test-token
+  modelApiKey: test-key
+  modelApiKeyEnv: CEREBRAS_API_KEY
+ui:
+  service: {type: ClusterIP, port: 80}
+  ingress:
+    enabled: true
+    className: nginx
+    hosts: [{host: kubesage.example.com, paths: [{path: /, pathType: Prefix}]}]
+    tls: [{secretName: kubesage-tls, hosts: [kubesage.example.com]}]
+  persistence: {enabled: true, storageClass: standard, size: 2Gi}
+analysis:
+  timeZone: Europe/London
+  gitops:
+    enabled: true
+    repoUrl: git@github.com:example/gitops.git
+    baseBranch: main
+    openPr: true
+    auth: {sshKeySecret: kubesage-git-key, tokenSecret: kubesage-git-token}
+budgets: {enabled: true}
+serviceAccount:
+  annotations: {eks.amazonaws.com/role-arn: "arn:aws:iam::123456789012:role/kubesage"}
+serviceMonitor: {enabled: true, labels: {release: kube-prometheus-stack}}
+networkPolicy:
+  enabled: true
+  ingressFrom:
+    - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: ingress-nginx}}
+nodeSelector: {kubernetes.io/os: linux}
+tolerations: [{key: dedicated, operator: Equal, value: tools, effect: NoSchedule}]
+extraEnv: [{name: KUBESAGE_EXTRA, value: "1"}]

@@ -9,6 +9,7 @@ metadata:
   labels: {app: kubesage}
 spec:
   replicas: 1
+  strategy: {type: Recreate}  # the runs PVC is ReadWriteOnce
   selector: {matchLabels: {app: kubesage}}
   template:
     metadata:
@@ -36,6 +37,12 @@ spec:
                 secretKeyRef: {name: kubesage-secrets, key: API_TOKEN}
             - {name: KUBESAGE_VM_URL, value: "http://victoriametrics.kubesage-metrics.svc:8428"}  # EDIT: your Prometheus/VM service
             - {name: KUBESAGE_TZ, value: "Asia/Colombo"}  # EDIT: your workloads' timezone
+            - {name: KUBESAGE_CONFIG_DIR, value: /etc/kubesage/config}
+            # - {name: KUBESAGE_SKUS, value: aws}  # EDIT: aws | gcp | azure list prices; unset = demo catalog
+            # The log ring on the /tmp emptyDir (a container's /dev/shm is 64 MiB), and no local-cluster exporter.
+            - {name: KUBESAGE_RING, value: /tmp/kubesage-ring}
+            - {name: KUBESAGE_RING_MB, value: "32"}
+            - {name: KUBESAGE_KUBESTATS, value: "off"}
           resources:
             requests: {cpu: 250m, memory: 256Mi}
             limits: {cpu: 500m, memory: 512Mi}
@@ -49,11 +56,14 @@ spec:
             capabilities: {drop: [ALL]}
           volumeMounts:
             - {name: runs, mountPath: /app/out}
+            - {name: config, mountPath: /etc/kubesage/config, readOnly: true}
             - {name: tmp, mountPath: /tmp}
             - {name: home, mountPath: /home/kubesage}
       volumes:
         - name: runs
           persistentVolumeClaim: {claimName: kubesage-runs}
+        - name: config
+          configMap: {name: kubesage-config}
         - name: tmp
           emptyDir: {}
         - name: home

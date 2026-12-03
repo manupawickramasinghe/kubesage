@@ -1,4 +1,14 @@
-"""Typed loaders for config/models.yaml, config/skus.yaml, config/calendar.yaml and config/costs.yaml."""
+"""Typed loaders for config/models.yaml, config/skus.yaml, config/calendar.yaml and config/costs.yaml.
+
+Where the files come from:
+- KUBESAGE_CONFIG_DIR (default: the repo's config/) is the operator's directory.
+- Catalogs (models*.yaml, skus*.yaml) fall back to the built-in copies when that directory lacks them, so a
+  ConfigMap or a `kubesage init` directory only needs the files it changes.
+- The site files (calendar.yaml, costs.yaml) never fall back: the built-in ones describe the demo shop, and
+  its sales and budgets must not leak into a real cluster. Absent means "nothing declared".
+- KUBESAGE_MODELS=<name> picks models.<name>.yaml, KUBESAGE_SKUS=<name> picks skus.<name>.yaml (aws, gcp,
+  azure ship), in either directory.
+"""
 from __future__ import annotations
 
 import os
@@ -8,7 +18,9 @@ from typing import Literal
 import yaml
 from pydantic import BaseModel, Field
 
-CONFIG_DIR = Path(os.environ.get("KUBESAGE_CONFIG_DIR", Path(__file__).resolve().parent.parent / "config"))
+BUILTIN_CONFIG_DIR = Path(__file__).resolve().parent.parent / "config"
+CONFIG_DIR = Path(os.environ.get("KUBESAGE_CONFIG_DIR") or BUILTIN_CONFIG_DIR)
+CLOUD_PROFILES = ("azure", "aws", "gcp")  # shipped as config/skus.<name>.yaml
 
 
 class TierConfig(BaseModel):
@@ -75,6 +87,12 @@ class SkuCatalog(BaseModel):
                 return sku
         raise KeyError(f"unknown SKU {name!r}")
 
+    def find(self, label_value: str | None) -> Sku | None:
+        """The catalog entry a node's instance-type label names, forgiving case and Azure's `Standard_` prefix
+        on either side: AKS labels nodes `Standard_D4s_v5`, and catalogs may spell it either way."""
+        key = _sku_key(label_value or "")
+        return next((s for s in self.skus if _sku_key(s.name) == key), None) if key else None
+
     def unit_prices(self) -> tuple[float, float]:
         """(USD per core-hour, USD per GiB-hour) derived from the reference SKU."""
         ref = self.get(self.pricing_reference)
@@ -124,6 +142,10 @@ class CalendarEvent(BaseModel):
         return self.days is not None
 
 
+def _sku_key(name: str) -> str:
+    return name.strip().lower().removeprefix("standard_")
+
+
 def _valid_days(field: str) -> bool:
     """The KEDA cron day-of-week subset: '*', single days, ranges and lists, Sunday=0..Saturday=6."""
     if field == "*":
@@ -149,23 +171,66 @@ class BusinessCalendar(BaseModel):
         return [e for e in self.events if wanted & set(e.workloads)]
 
 
+def config_dirs() -> list[Path]:
+    """Catalog lookup order: the operator's directory, then the built-in defaults."""
+    dirs = [CONFIG_DIR]
+    if CONFIG_DIR.resolve() != BUILTIN_CONFIG_DIR.resolve():
+        dirs.append(BUILTIN_CONFIG_DIR)
+    return dirs
+
+
+def catalog_path(name: str) -> Path:
+    """The first `name` found in config_dirs(). Raises FileNotFoundError naming every place it looked."""
+    for d in config_dirs():
+        if (d / name).is_file():
+            return d / name
+    raise FileNotFoundError(f"{name} not found in {' or '.join(str(d) for d in config_dirs())}")
+
+
+def site_path(name: str) -> Path:
+    """calendar.yaml / costs.yaml: only ever the operator's directory (see the module docstring)."""
+    return CONFIG_DIR / name
+
+
+def profile_files(kind: str) -> dict[str, Path]:
+    """Every profile of a catalog kind ("models" or "skus") across config_dirs(): {"": default, "aws": ...}."""
+    found: dict[str, Path] = {}
+    for d in reversed(config_dirs()):  # the operator's directory wins
+        for path in sorted(d.glob(f"{kind}*.yaml")):
+            stem = path.name.removesuffix(".yaml")
+            if stem == kind or stem.startswith(f"{kind}."):
+                found[stem.removeprefix(kind).lstrip(".")] = path
+    return found
+
+
 def _load(name: str) -> dict:
-    return yaml.safe_load((CONFIG_DIR / name).read_text())
+    return yaml.safe_load(catalog_path(name).read_text())
+
+
+def models_profile(profile: str | None = None) -> str:
+    return (profile if profile is not None else os.environ.get("KUBESAGE_MODELS", "")).strip()
+
+
+def skus_profile(profile: str | None = None) -> str:
+    return (profile if profile is not None else os.environ.get("KUBESAGE_SKUS", "")).strip()
 
 
 def load_models(profile: str | None = None) -> ModelsConfig:
     """config/models.yaml (Meta) by default; KUBESAGE_MODELS=<name> selects config/models.<name>.yaml."""
-    profile = profile or os.environ.get("KUBESAGE_MODELS")
+    profile = models_profile(profile)
     return ModelsConfig.model_validate(_load(f"models.{profile}.yaml" if profile else "models.yaml"))
 
 
-def load_skus() -> SkuCatalog:
-    return SkuCatalog.model_validate(_load("skus.yaml"))
+def load_skus(profile: str | None = None) -> SkuCatalog:
+    """config/skus.yaml (the demo's Azure catalog) by default; KUBESAGE_SKUS=aws|gcp|azure|<name> selects
+    config/skus.<name>.yaml, a real cloud's list prices keyed by node.kubernetes.io/instance-type."""
+    profile = skus_profile(profile)
+    return SkuCatalog.model_validate(_load(f"skus.{profile}.yaml" if profile else "skus.yaml"))
 
 
 def load_calendar() -> BusinessCalendar:
     """config/calendar.yaml; an absent file means no declared events (history-only forecasting)."""
-    path = CONFIG_DIR / "calendar.yaml"
+    path = site_path("calendar.yaml")
     if not path.exists():
         return BusinessCalendar()
     return BusinessCalendar.model_validate(yaml.safe_load(path.read_text()) or {})
@@ -201,7 +266,7 @@ class CostsConfig(BaseModel):
 
 def load_costs() -> CostsConfig:
     """config/costs.yaml; an absent file means the defaults (no teams, no budgets)."""
-    path = CONFIG_DIR / "costs.yaml"
+    path = site_path("costs.yaml")
     if not path.exists():
         return CostsConfig()
     return CostsConfig.model_validate(yaml.safe_load(path.read_text()) or {})

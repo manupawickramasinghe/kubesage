@@ -71,6 +71,16 @@ class Ring:
 
     def _create(self, nseg: int, segsize: int) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        # The file is sparse, so a ring bigger than its filesystem is created without complaint, and the process
+        # dies of SIGBUS the day the writes pass the end of the space. Containers get a 64 MiB /dev/shm by
+        # default: keep the ring within half of what is free there.
+        try:
+            st = os.statvfs(self.path.parent)
+            fits = (st.f_bavail * st.f_frsize // 2 - HEADER_SIZE) // segsize
+            if 0 < fits < nseg:
+                nseg = max(4, fits)
+        except OSError:
+            pass
         tmp = self.path.with_name(f".{self.path.name}.{os.getpid()}")
         with open(tmp, "wb") as f:
             f.truncate(HEADER_SIZE + nseg * segsize)  # sparse: RAM is only used as segments fill

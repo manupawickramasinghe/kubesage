@@ -1,0 +1,19 @@
+apiVersion: v2
+name: kubesage
+description: >-
+  KubeSage in your cluster: cost allocation, right-sizing and KEDA autoscaling recommendations with read-only
+  access, delivered as GitOps overlays that Argo CD or Flux applies after a human merges them.
+type: application
+version: 0.2.0
+appVersion: "0.2.0"
+kubeVersion: ">=1.25.0-0"
+home: https://github.com/manupawickramasinghe/kubesage
+sources:
+  - https://github.com/manupawickramasinghe/kubesage
+icon: https://raw.githubusercontent.com/manupawickramasinghe/kubesage/main/demo/images/logo.svg
+keywords: [finops, kubernetes, cost, rightsizing, keda, gitops, argocd, flux]
+maintainers:
+  - name: M.N Wickramasinghe
+    url: https://github.com/manupawickramasinghe
+annotations:
+  artifacthub.io/license: MIT

@@ -1,0 +1,101 @@
+{{- if .Values.analysis.enabled }}
+{{- $git := .Values.analysis.gitops }}
+{{- if and $git.enabled (not $git.repoUrl) }}
+{{- fail "analysis.gitops.enabled needs analysis.gitops.repoUrl" }}
+{{- end }}
+{{- if and $git.enabled $git.openPr (not $git.auth.tokenSecret) }}
+{{- fail "analysis.gitops.openPr needs analysis.gitops.auth.tokenSecret (a forge API token)" }}
+{{- end }}
+# Scheduled right-sizing. With gitops enabled it commits kustomize overlays to a new branch of your GitOps repo
+# (and opens a pull request when asked); Argo CD or Flux applies them only after a human merges.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ include "kubesage.fullname" . }}-analyze
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kubesage.labels" . | nindent 4 }}
+    app.kubernetes.io/component: analyze
+spec:
+  schedule: {{ .Values.analysis.schedule | quote }}
+  {{- with .Values.analysis.timeZone }}
+  timeZone: {{ . | quote }}
+  {{- end }}
+  suspend: {{ .Values.analysis.suspend }}
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      activeDeadlineSeconds: {{ .Values.analysis.activeDeadlineSeconds }}
+      ttlSecondsAfterFinished: {{ .Values.analysis.ttlSecondsAfterFinished }}
+      template:
+        metadata:
+          labels:
+            {{- include "kubesage.selectorLabels" . | nindent 12 }}
+            app.kubernetes.io/component: analyze
+            {{- with .Values.podLabels }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          {{- with .Values.podAnnotations }}
+          annotations:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+        spec:
+          restartPolicy: Never
+          serviceAccountName: {{ include "kubesage.serviceAccountName" . }}
+          securityContext:
+            {{- toYaml .Values.podSecurityContext | nindent 12 }}
+          {{- with (include "kubesage.podExtras" . | trim) }}{{ . | nindent 10 }}{{ end }}
+          containers:
+            - name: analyze
+              image: {{ include "kubesage.image" . }}
+              imagePullPolicy: {{ .Values.image.pullPolicy }}
+              command: [sh, /app/scripts/in-cluster-analyze.sh]
+              env:
+                {{- include "kubesage.env" . | nindent 16 }}
+                - {name: KUBESAGE_OUT_DIR, value: /tmp/out}
+                {{- if $git.enabled }}
+                - {name: KUBESAGE_GITOPS_REPO_URL, value: {{ $git.repoUrl | quote }}}
+                - {name: KUBESAGE_GITOPS_BASE_BRANCH, value: {{ $git.baseBranch | quote }}}
+                - {name: KUBESAGE_GITOPS_PATH, value: {{ $git.path | quote }}}
+                - {name: KUBESAGE_KUSTOMIZE_BASE, value: {{ $git.kustomizeBase | quote }}}
+                - {name: KUBESAGE_GITOPS_OPEN_PR, value: {{ $git.openPr | quote }}}
+                - {name: KUBESAGE_GIT_PROVIDER, value: {{ $git.provider | quote }}}
+                - {name: KUBESAGE_GIT_API_URL, value: {{ $git.apiUrl | quote }}}
+                - {name: KUBESAGE_GIT_USERNAME, value: {{ $git.auth.username | quote }}}
+                - {name: KUBESAGE_GIT_USER_NAME, value: {{ $git.author.name | quote }}}
+                - {name: KUBESAGE_GIT_USER_EMAIL, value: {{ $git.author.email | quote }}}
+                {{- if $git.auth.sshKeySecret }}
+                - {name: KUBESAGE_GIT_SSH_KEY, value: /secrets/git/ssh-privatekey}
+                - {name: KUBESAGE_GIT_KNOWN_HOSTS, value: /secrets/git/known_hosts}
+                {{- end }}
+                {{- if $git.auth.tokenSecret }}
+                - name: KUBESAGE_GIT_TOKEN
+                  valueFrom:
+                    secretKeyRef: {name: {{ $git.auth.tokenSecret }}, key: {{ $git.auth.tokenKey }}}
+                {{- end }}
+                {{- end }}
+              {{- with .Values.extraEnvFrom }}
+              envFrom:
+                {{- toYaml . | nindent 16 }}
+              {{- end }}
+              resources:
+                {{- toYaml .Values.analysis.resources | nindent 16 }}
+              securityContext:
+                {{- toYaml .Values.securityContext | nindent 16 }}
+              volumeMounts:
+                {{- include "kubesage.volumeMounts" . | nindent 16 }}
+                {{- if and $git.enabled $git.auth.sshKeySecret }}
+                - {name: git-key, mountPath: /secrets/git, readOnly: true}
+                {{- end }}
+          volumes:
+            {{- include "kubesage.volumes" . | nindent 12 }}
+            {{- if and $git.enabled $git.auth.sshKeySecret }}
+            # Root-owned and group-readable: fsGroup makes uid 10001 a member, and ssh accepts a key the running
+            # user doesn't own. 0400 would be unreadable; 0600 owned by the user would need a writable copy.
+            - name: git-key
+              secret: {secretName: {{ $git.auth.sshKeySecret }}, defaultMode: 0440}
+            {{- end }}
+{{- end }}

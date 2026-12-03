@@ -1,4 +1,4 @@
-"""In-cluster deployment: image, read-only RBAC, CronJob+UI manifests, Flux examples."""
+"""In-cluster deployment: image, read-only RBAC, CronJob+UI manifests, Argo CD and Flux examples."""
 from pathlib import Path
 
 import yaml
@@ -68,12 +68,25 @@ def test_the_non_root_user_can_read_its_git_key_and_write_its_runs():
     assert key["defaultMode"] == 0o440
 
 
-def test_secrets_are_placeholders_and_flux_examples_are_valid():
-    for name in ("secret.example.yaml", "configmap.example.yaml"):
-        text = (DEPLOY / name).read_text()
-        assert "REPLACE-ME" in text or name.startswith("configmap")
-        body = "\n".join(l for l in text.splitlines() if not l.lstrip().startswith("#"))
-        assert "LLM|" not in body
-    for name in ("gitrepository.yaml", "kustomization.yaml"):
-        docs = [d for d in yaml.safe_load_all((DEPLOY / "flux" / name).read_text()) if d]
-        assert docs and all(d["apiVersion"].startswith(("source.toolkit", "kustomize.toolkit")) for d in docs)
+def test_secrets_are_placeholders_and_gitops_examples_are_valid():
+    text = (DEPLOY / "secret.example.yaml").read_text()
+    assert "REPLACE-ME" in text
+    body = "\n".join(l for l in text.splitlines() if not l.lstrip().startswith("#"))
+    assert "LLM|" not in body
+    config = next(d for d in _docs("configmap.yaml") if d)
+    assert config["metadata"]["name"] == "kubesage-config" and not config.get("data")
+    for controller, groups in (("flux", ("source.toolkit", "kustomize.toolkit", "helm.toolkit")), ("argocd", ("argoproj.io",))):
+        for name in ("kubesage.yaml", "rightsizing.yaml"):
+            docs = [d for d in yaml.safe_load_all((ROOT / "deploy" / controller / name).read_text()) if d]
+            assert docs and all(d["apiVersion"].startswith(groups) for d in docs), (controller, name)
+
+
+def test_both_pods_read_the_operator_config_dir_and_keep_the_ring_off_dev_shm():
+    dep = next(d for d in _docs("deployment.yaml") if d["kind"] == "Deployment")["spec"]["template"]["spec"]
+    job = next(d for d in _docs("cronjob.yaml") if d["kind"] == "CronJob")["spec"]["jobTemplate"]["spec"]["template"]["spec"]
+    for pod in (dep, job):
+        env = {e["name"]: e.get("value") for e in pod["containers"][0]["env"]}
+        mounts = {m["name"]: m["mountPath"] for m in pod["containers"][0]["volumeMounts"]}
+        assert env["KUBESAGE_CONFIG_DIR"] == mounts["config"] == "/etc/kubesage/config"
+        assert env["KUBESAGE_RING"].startswith(mounts["tmp"])
+        assert any(v.get("configMap", {}).get("name") == "kubesage-config" for v in pod["volumes"])
